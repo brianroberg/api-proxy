@@ -36,6 +36,7 @@ dev = [
 [project.scripts]
 api-proxy = "api_proxy.main:main"
 api-proxy-keys = "api_proxy.keys:main"
+api-proxy-approval-password = "api_proxy.approval.password:main"
 
 [build-system]
 requires = ["hatchling"]
