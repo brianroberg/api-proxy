@@ -59,6 +59,10 @@ uv run api-proxy
 # Run tests
 uv run pytest
 
+# Browser regression pass: the approval page in Chromium against a seeded
+# proxy (tests/functional, regression-kit; needs Playwright's Chromium)
+uv run pytest -m functional --require-browser -q
+
 # Run linting
 uv run ruff check .
 

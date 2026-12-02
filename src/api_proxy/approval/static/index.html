@@ -538,7 +538,7 @@
                         showToast(data.message || 'Failed to ' + action, 'error');
                     });
                 } else {
-                    showToast('Request ' + action + 'd', 'success');
+                    showToast(action === 'approve' ? 'Request approved' : 'Request rejected', 'success');
                 }
             })
             .catch(function(error) {
