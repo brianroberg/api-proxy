@@ -16,6 +16,10 @@ src/api_proxy/
 ├── config.py         # Configuration management
 ├── models.py         # Shared Pydantic models
 ├── confirmation.py   # Human-in-the-loop confirmation
+├── approval/
+│   ├── handlers.py   # Approval page, its login and its API (/approval/*)
+│   ├── login.py      # Sessions (cookie) and the wrong-password throttle
+│   └── password.py   # APPROVAL_PASSWORD_HASH format; api-proxy-approval-password
 └── gmail/
     ├── client.py     # Gmail API wrapper using httpx
     ├── handlers.py   # FastAPI route handlers
@@ -111,6 +115,12 @@ uv run pytest tests/test_security.py -v
 2. **API keys file is reloaded on every request** - changes take effect without restart
 3. **Health endpoint requires no authentication** - for load balancer checks
 4. **Errors never leak sensitive data** - no full API keys, no email content
+5. **The approval page needs a login** - every `/approval/*` route except the login
+   form and `POST /approval/login` answers 401 without the session cookie, and 503
+   with no usable `APPROVAL_PASSWORD_HASH`. An API key is not a login. Approve and
+   reject also need `X-Approval-UI: 1` (`tests/test_approval_login.py`)
+6. **A label change cannot trash ungated** - a modify that adds or removes `TRASH` or
+   `SPAM` is gated like trash/untrash (`tests/test_trash_label_gate.py`)
 
 ## File Locations
 
