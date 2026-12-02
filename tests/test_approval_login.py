@@ -56,7 +56,7 @@ def mounted():
 
 
 @pytest.fixture
-def browser(mounted, api_keys_file, token_file):
+def phone(mounted, api_keys_file, token_file):
     _config(api_keys_file, token_file)
     return TestClient(app)
 
@@ -78,8 +78,8 @@ def log_in(client, password=FAKE_PASSWORD, **extra):
 # --- without a login --------------------------------------------------------------
 
 
-def test_without_a_login_the_page_answers_401_with_a_password_form(browser):
-    response = browser.get("/approval/")
+def test_without_a_login_the_page_answers_401_with_a_password_form(phone):
+    response = phone.get("/approval/")
 
     assert response.status_code == 401
     assert response.headers["content-type"].startswith("text/html")
@@ -97,27 +97,27 @@ def test_without_a_login_the_page_answers_401_with_a_password_form(browser):
         ("GET", "/approval/api/events"),
     ],
 )
-def test_without_a_login_every_approval_api_route_answers_401(browser, method, path):
-    response = browser.request(method, path, headers=UI)
+def test_without_a_login_every_approval_api_route_answers_401(phone, method, path):
+    response = phone.request(method, path, headers=UI)
 
     assert response.status_code == 401
     assert response.json()["error"] == "auth_error"
 
 
-def test_an_api_key_does_not_open_the_approval_page(browser, auth_headers):
+def test_an_api_key_does_not_open_the_approval_page(phone, auth_headers):
     # A caller of the proxy's Gmail/Calendar API holds a key; that is not a login.
-    assert browser.get("/approval/api/queue", headers=auth_headers).status_code == 401
-    response = browser.post(f"/approval/api/{REQUEST_ID}/approve", headers={**auth_headers, **UI})
+    assert phone.get("/approval/api/queue", headers=auth_headers).status_code == 401
+    response = phone.post(f"/approval/api/{REQUEST_ID}/approve", headers={**auth_headers, **UI})
     assert response.status_code == 401
 
 
-def test_a_made_up_session_cookie_is_refused(browser):
-    browser.cookies.set(login.SESSION_COOKIE, "not-a-session", path="/approval")
-    assert browser.get("/approval/api/queue").status_code == 401
-    assert browser.get("/approval/").status_code == 401
+def test_a_made_up_session_cookie_is_refused(phone):
+    phone.cookies.set(login.SESSION_COOKIE, "not-a-session", path="/approval")
+    assert phone.get("/approval/api/queue").status_code == 401
+    assert phone.get("/approval/").status_code == 401
 
 
-def test_without_a_login_a_pending_request_cannot_be_approved(browser):
+def test_without_a_login_a_pending_request_cannot_be_approved(phone):
     queue = get_web_queue()
     loop = asyncio.new_event_loop()
     task = loop.create_task(queue.add_request(method="DELETE", path="/calendar/v3/x"))
@@ -125,7 +125,7 @@ def test_without_a_login_a_pending_request_cannot_be_approved(browser):
     try:
         [pending] = loop.run_until_complete(queue.get_pending())
 
-        response = browser.post(f"/approval/api/{pending['id']}/approve", headers=UI)
+        response = phone.post(f"/approval/api/{pending['id']}/approve", headers=UI)
 
         assert response.status_code == 401
         assert [p["id"] for p in loop.run_until_complete(queue.get_pending())] == [pending["id"]]
@@ -138,8 +138,8 @@ def test_without_a_login_a_pending_request_cannot_be_approved(browser):
 # --- logging in -------------------------------------------------------------------
 
 
-def test_the_right_password_sets_a_30_day_http_only_lax_cookie_for_the_approval_page(browser):
-    response = log_in(browser)
+def test_the_right_password_sets_a_30_day_http_only_lax_cookie_for_the_approval_page(phone):
+    response = log_in(phone)
 
     assert response.status_code == 303
     assert response.headers["location"] == "/approval/"
@@ -150,31 +150,31 @@ def test_the_right_password_sets_a_30_day_http_only_lax_cookie_for_the_approval_
     assert "secure" not in attributes
 
 
-def test_after_logging_in_the_page_and_its_api_answer(browser):
-    log_in(browser)
+def test_after_logging_in_the_page_and_its_api_answer(phone):
+    log_in(phone)
 
-    page = browser.get("/approval/")
+    page = phone.get("/approval/")
     assert page.status_code == 200
     assert (
         page.text
         == (Path(__file__).parents[1] / "src/api_proxy/approval/static/index.html").read_text()
     )
-    assert browser.get("/approval/api/queue").json() == {"pending": []}
+    assert phone.get("/approval/api/queue").json() == {"pending": []}
 
 
-def test_a_wrong_password_answers_401_and_sets_no_cookie(browser):
-    response = log_in(browser, password="fake-approval-password-2")
+def test_a_wrong_password_answers_401_and_sets_no_cookie(phone):
+    response = log_in(phone, password="fake-approval-password-2")
 
     assert response.status_code == 401
     assert "set-cookie" not in response.headers
     assert "Wrong password" in response.text
-    assert browser.get("/approval/api/queue").status_code == 401
+    assert phone.get("/approval/api/queue").status_code == 401
 
 
-def test_neither_login_outcome_logs_the_password(browser, caplog):
+def test_neither_login_outcome_logs_the_password(phone, caplog):
     caplog.set_level(logging.DEBUG)
-    log_in(browser, password="fake-approval-password-2")
-    log_in(browser)
+    log_in(phone, password="fake-approval-password-2")
+    log_in(phone)
 
     assert "fake-approval-password" not in caplog.text
     assert "Approval page login failed" in caplog.text
@@ -192,9 +192,9 @@ def test_neither_login_outcome_logs_the_password(browser, caplog):
     ],
 )
 def test_the_deep_link_to_a_request_survives_the_login_and_nothing_else_does(
-    browser, next_value, location
+    phone, next_value, location
 ):
-    response = log_in(browser, next=next_value)
+    response = log_in(phone, next=next_value)
 
     assert response.headers["location"] == location
 
@@ -214,43 +214,41 @@ def test_the_cookie_is_secure_only_when_the_external_url_is_https(
     assert ("secure" in attributes) is secure
 
 
-def test_a_login_lasts_30_days(browser, clock):
-    log_in(browser)
+def test_a_login_lasts_30_days(phone, clock):
+    log_in(phone)
 
     clock["t"] += 30 * DAY - 1
-    assert browser.get("/approval/api/queue").status_code == 200
+    assert phone.get("/approval/api/queue").status_code == 200
     clock["t"] += 1
-    assert browser.get("/approval/api/queue").status_code == 401
-    assert browser.get("/approval/").status_code == 401
+    assert phone.get("/approval/api/queue").status_code == 401
+    assert phone.get("/approval/").status_code == 401
 
 
-def test_a_restart_ends_every_login(browser):
-    log_in(browser)
-    assert browser.get("/approval/api/queue").status_code == 200
+def test_a_restart_ends_every_login(phone):
+    log_in(phone)
+    assert phone.get("/approval/api/queue").status_code == 200
 
     login.reset_login_state()  # what a new process starts with
 
-    assert browser.get("/approval/api/queue").status_code == 401
+    assert phone.get("/approval/api/queue").status_code == 401
 
 
-def test_five_wrong_passwords_block_the_next_attempt_for_15_minutes_even_a_right_one(
-    browser, clock
-):
+def test_five_wrong_passwords_block_the_next_attempt_for_15_minutes_even_a_right_one(phone, clock):
     for _ in range(5):
-        assert log_in(browser, password="fake-approval-password-2").status_code == 401
+        assert log_in(phone, password="fake-approval-password-2").status_code == 401
 
-    blocked = log_in(browser)
+    blocked = log_in(phone)
     assert blocked.status_code == 429
     assert "set-cookie" not in blocked.headers
     assert "15 minutes" in blocked.text
 
     clock["t"] += 15 * 60
-    assert log_in(browser).status_code == 303
+    assert log_in(phone).status_code == 303
 
 
-def test_a_login_body_over_4_kb_is_refused_without_checking_it(browser):
+def test_a_login_body_over_4_kb_is_refused_without_checking_it(phone):
     with patch("api_proxy.approval.handlers.verify_password") as verify:
-        response = browser.post(
+        response = phone.post(
             "/approval/login", data={"password": "x" * 5000}, follow_redirects=False
         )
     assert response.status_code == 413
@@ -261,10 +259,10 @@ def test_a_login_body_over_4_kb_is_refused_without_checking_it(browser):
 
 
 @pytest.mark.parametrize("action", ["approve", "reject"])
-def test_approve_and_reject_need_the_page_header_even_when_logged_in(browser, action):
-    log_in(browser)
+def test_approve_and_reject_need_the_page_header_even_when_logged_in(phone, action):
+    log_in(phone)
 
-    response = browser.post(f"/approval/api/{REQUEST_ID}/{action}")
+    response = phone.post(f"/approval/api/{REQUEST_ID}/{action}")
 
     assert response.status_code == 403
     assert response.json()["error"] == "forbidden"
@@ -297,8 +295,8 @@ def test_with_no_usable_password_hash_the_page_refuses_everyone_with_503(
 # --- the pages' headers ------------------------------------------------------------
 
 
-def test_the_login_page_and_the_approval_page_forbid_framing_and_caching(browser):
-    for response in (browser.get("/approval/"), (log_in(browser), browser.get("/approval/"))[1]):
+def test_the_login_page_and_the_approval_page_forbid_framing_and_caching(phone):
+    for response in (phone.get("/approval/"), (log_in(phone), phone.get("/approval/"))[1]):
         assert response.headers["x-frame-options"] == "DENY"
         assert response.headers["cache-control"] == "no-store"
 
@@ -329,7 +327,7 @@ def test_the_throttle_counts_each_peer_separately():
     assert not throttle.blocked("10.0.0.2")
 
 
-async def test_concurrent_wrong_passwords_are_throttled_before_any_is_checked(browser):
+async def test_concurrent_wrong_passwords_are_throttled_before_any_is_checked(phone):
     """Each attempt counts before the (slow) password check, so a burst of parallel
     guesses cannot all pass the throttle while the first ones are still being checked."""
     checked = []
