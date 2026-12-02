@@ -96,6 +96,18 @@ class LoginThrottle:
     def failed(self, peer: str) -> None:
         self._failures[peer] = [*self._recent(peer), self._clock()]
 
+    def attempt(self, peer: str) -> bool:
+        """
+        Check and count one login attempt in a single step: False when the peer is
+        blocked, else True with the attempt already counted as a failure (cleared by
+        succeeded()). The caller awaits nothing between the check and the count, so
+        parallel attempts cannot all pass before the first is counted.
+        """
+        if self.blocked(peer):
+            return False
+        self.failed(peer)
+        return True
+
     def succeeded(self, peer: str) -> None:
         self._failures.pop(peer, None)
 

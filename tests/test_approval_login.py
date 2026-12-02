@@ -9,9 +9,11 @@ The password here is a fake.
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -325,3 +327,27 @@ def test_the_throttle_counts_each_peer_separately():
     assert not throttle.blocked("10.0.0.3")
     throttle.succeeded("10.0.0.2")
     assert not throttle.blocked("10.0.0.2")
+
+
+async def test_concurrent_wrong_passwords_are_throttled_before_any_is_checked(browser):
+    """Each attempt counts before the (slow) password check, so a burst of parallel
+    guesses cannot all pass the throttle while the first ones are still being checked."""
+    checked = []
+
+    def slow_wrong(password, encoded):
+        checked.append(password)
+        time.sleep(0.05)
+        return False
+
+    transport = httpx.ASGITransport(app=app)
+    with patch("api_proxy.approval.handlers.verify_password", slow_wrong):
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            responses = await asyncio.gather(
+                *(
+                    client.post("/approval/login", data={"password": f"guess-{i}"})
+                    for i in range(10)
+                )
+            )
+
+    assert len(checked) == 5
+    assert sorted(r.status_code for r in responses) == [401] * 5 + [429] * 5

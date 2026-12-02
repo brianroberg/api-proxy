@@ -173,7 +173,7 @@ async def log_in(request: Request):
 
     peer = _peer(request)
     throttle = get_throttle()
-    if throttle.blocked(peer):
+    if not throttle.attempt(peer):
         logger.warning(f"Approval page login refused: too many wrong passwords from {peer}")
         return _login_page("Too many wrong passwords. Try again in 15 minutes.", status_code=429)
 
@@ -185,7 +185,7 @@ async def log_in(request: Request):
     next_id = fields.get("next", [""])[0]
 
     if not await asyncio.to_thread(verify_password, password, encoded):
-        throttle.failed(peer)
+        # Already counted by attempt().
         logger.warning(f"Approval page login failed (wrong password) from {peer}")
         return _login_page("Wrong password.")
 
