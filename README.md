@@ -333,6 +333,12 @@ curl -X GET "http://localhost:8000/gmail/v1/users/me/labels/INBOX" \
 
 Add or remove labels from a message.
 
+**Approval:** in the default `--confirm-modify` mode a label change runs without a
+prompt, except one that adds or removes the system label `TRASH` or `SPAM` (in any
+case). Adding either is trashing by another name, so it waits for the operator as
+`.../trash` does; removing either waits as `.../untrash` does. `--confirm-all`
+prompts for every label change and `--no-confirm` for none.
+
 **Request Body:**
 ```json
 {

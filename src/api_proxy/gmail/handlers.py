@@ -392,6 +392,28 @@ async def get_label(request: Request, user_id: str, label_id: str):
 # MODIFY OPERATIONS
 # =============================================================================
 
+# System labels whose addition is trashing by another name: adding TRASH is what
+# POST .../trash does, and Gmail deletes mail in TRASH or SPAM after 30 days.
+# Removing one is the untrash. Matched case-insensitively.
+TRASH_LIKE_LABELS = frozenset({"TRASH", "SPAM"})
+
+
+def label_operation_type(add_ids: list[str] | None, remove_ids: list[str] | None) -> str:
+    """
+    Classify a modify for the approval gate: "trash" when it adds TRASH or SPAM,
+    "untrash" when it removes one, else "label". Only "label" skips the gate in
+    the default mode, so a label change cannot trash what the trash route gates.
+    """
+
+    def touches(ids: list[str] | None) -> bool:
+        return any(label.strip().upper() in TRASH_LIKE_LABELS for label in ids or [])
+
+    if touches(add_ids):
+        return "trash"
+    if touches(remove_ids):
+        return "untrash"
+    return "label"
+
 
 @router.post("/{user_id}/messages/{message_id}/modify")
 async def modify_message(
@@ -410,8 +432,9 @@ async def modify_message(
     remove_names = body.removeLabelIds
     sender = None
     subject = None
+    operation_type = label_operation_type(body.addLabelIds, body.removeLabelIds)
 
-    if requires_confirmation("POST", True, "label"):
+    if requires_confirmation("POST", True, operation_type):
         # Resolve label IDs to human-readable names
         all_ids = (body.addLabelIds or []) + (body.removeLabelIds or [])
         if all_ids:
@@ -425,7 +448,8 @@ async def modify_message(
         # Fetch message metadata (sender/subject)
         sender, subject = await _fetch_message_metadata(user_id, message_id)
 
-    # Label operations don't require confirmation in default (MODIFY) mode
+    # Label operations don't require confirmation in default (MODIFY) mode,
+    # except one that adds or removes TRASH or SPAM (see label_operation_type)
     await handle_confirmation(
         request,
         "POST",
@@ -435,7 +459,7 @@ async def modify_message(
         labels_to_remove=remove_names,
         message_sender=sender,
         message_subject=subject,
-        operation_type="label",
+        operation_type=operation_type,
     )
 
     client = get_gmail_client()
