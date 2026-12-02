@@ -499,6 +499,9 @@ def main() -> int:
             host=config.host,
             port=config.port,
             reload=args.reload,
+            # The client address is the connecting peer, never X-Forwarded-For: the
+            # approval page's wrong-password throttle counts by it.
+            proxy_headers=False,
         )
         return 0
     except KeyboardInterrupt:

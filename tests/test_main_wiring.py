@@ -50,6 +50,7 @@ def run_main(monkeypatch, tmp_path):
         with patch("api_proxy.main.uvicorn.run") as mock_run:
             assert main_mod.main() == 0
         mock_run.assert_called_once()
+        return mock_run
 
     yield _run
     # --web-confirm mounts the approval router on the shared app; undo that.
@@ -184,3 +185,11 @@ def test_no_command_line_option_takes_the_password_or_its_hash():
         main_mod.parse_args()
     assert captured["options"]
     assert not [o for o in captured["options"] if "password" in o or "hash" in o]
+
+
+def test_uvicorn_ignores_forwarded_headers_so_the_login_throttle_counts_the_real_peer(run_main):
+    """The wrong-password throttle counts by the connecting address. With uvicorn's
+    proxy_headers on, a process on the proxy's own host (a trusted forwarder by
+    default) could set X-Forwarded-For and take a new address for every guess."""
+    mock_run = run_main("--web-confirm")
+    assert mock_run.call_args.kwargs.get("proxy_headers") is False
