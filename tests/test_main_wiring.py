@@ -8,6 +8,7 @@ gets. Without them, the default could become NONE (no approval at all) with ever
 other test green.
 """
 
+import argparse
 import sys
 from unittest.mock import patch
 
@@ -25,6 +26,7 @@ def run_main(monkeypatch, tmp_path):
     """Call main() with extra CLI args, uvicorn stubbed; restore globals after."""
     monkeypatch.delenv("APPROVAL_EXEMPT_CALENDARS", raising=False)
     monkeypatch.delenv("EXTERNAL_BASE_URL", raising=False)
+    monkeypatch.delenv("APPROVAL_PASSWORD_HASH", raising=False)
     # main() replaces these module globals; monkeypatch puts the originals back.
     monkeypatch.setattr(config_mod, "_config", config_mod._config)
     monkeypatch.setattr(confirmation_mod, "_handler", None)
@@ -124,3 +126,61 @@ def test_default_confirmation_timeout_stays_below_the_callers_330s():
         args = main_mod.parse_args()
     assert 0 < args.confirmation_timeout < 330
     assert Config().confirmation_timeout < 330
+
+
+# --- the approval page's password (S2) ----------------------------------------------
+
+FAKE_HASH = "scrypt:16:8:1:c2FsdHNhbHRzYWx0:aGFzaGhhc2hoYXNoaGFzaA"
+
+
+def test_the_password_hash_comes_from_the_environment(run_main, monkeypatch):
+    monkeypatch.setenv("APPROVAL_PASSWORD_HASH", f"  {FAKE_HASH}\n")
+    run_main("--web-confirm")
+    assert get_config().approval_password_hash == FAKE_HASH
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_web_confirm_with_no_password_hash_logs_that_the_page_refuses_everyone(
+    run_main, monkeypatch, caplog, value
+):
+    if value is not None:
+        monkeypatch.setenv("APPROVAL_PASSWORD_HASH", value)
+    run_main("--web-confirm")
+    assert get_config().approval_password_hash is None
+    [record] = [r for r in caplog.records if "APPROVAL_PASSWORD_HASH" in r.getMessage()]
+    assert record.levelname == "ERROR"
+    assert "503" in record.getMessage()
+
+
+def test_web_confirm_with_a_malformed_hash_logs_an_error_without_the_value(
+    run_main, monkeypatch, caplog
+):
+    monkeypatch.setenv("APPROVAL_PASSWORD_HASH", "scrypt:16:8:1:not-secret-but-unique-x")
+    run_main("--web-confirm")
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert any("APPROVAL_PASSWORD_HASH" in m and "503" in m for m in errors)
+    assert "not-secret-but-unique-x" not in caplog.text
+
+
+def test_without_web_confirm_a_missing_hash_is_not_an_error(run_main, caplog):
+    run_main()
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+def test_no_command_line_option_takes_the_password_or_its_hash():
+    """README: the hash is read from the environment only. A flag's value would show
+    in the process list to every account on the host."""
+    captured = {}
+    real_parse = argparse.ArgumentParser.parse_args
+
+    def capture(self, *args, **kwargs):
+        captured["options"] = [s for a in self._actions for s in a.option_strings]
+        return real_parse(self, *args, **kwargs)
+
+    with (
+        patch.object(sys, "argv", ["api-proxy"]),
+        patch.object(argparse.ArgumentParser, "parse_args", capture),
+    ):
+        main_mod.parse_args()
+    assert captured["options"]
+    assert not [o for o in captured["options"] if "password" in o or "hash" in o]

@@ -522,12 +522,20 @@
             }
 
             fetch('/approval/api/' + requestId + '/' + action, {
-                method: 'POST'
+                method: 'POST',
+                // The proxy accepts approve/reject only with this header, which
+                // another site's form or script cannot send.
+                headers: { 'X-Approval-UI': '1' }
             })
             .then(function(response) {
+                if (response.status === 401) {
+                    // The login has ended: reloading shows the login form.
+                    window.location.reload();
+                    return;
+                }
                 if (!response.ok) {
                     return response.json().then(function(data) {
-                        showToast(data.detail || 'Failed to ' + action, 'error');
+                        showToast(data.message || 'Failed to ' + action, 'error');
                     });
                 } else {
                     showToast('Request ' + action + 'd', 'success');
@@ -631,6 +639,13 @@
             eventSource.onerror = function() {
                 updateConnectionStatus(false);
                 eventSource.close();
+                // An event stream cannot see its status code: ask the queue
+                // whether the login has ended, and if so show the login form.
+                fetch('/approval/api/queue').then(function(response) {
+                    if (response.status === 401) {
+                        window.location.reload();
+                    }
+                }).catch(function() {});
                 // Reconnect after delay
                 setTimeout(connectSSE, 3000);
             };

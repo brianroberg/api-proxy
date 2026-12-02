@@ -47,6 +47,10 @@ class Config:
     # Falls back to http://{host}:{port} when unset.
     external_base_url: str | None = None
 
+    # scrypt hash of the approval page's password (APPROVAL_PASSWORD_HASH; see
+    # approval/password.py). None: the approval page refuses everyone.
+    approval_password_hash: str | None = None
+
     # Calendars whose event writes (create/update/patch/delete) bypass the
     # approval queue. Matched by exact string equality against the decoded
     # calendarId path parameter; empty = no exemptions. Set from the
