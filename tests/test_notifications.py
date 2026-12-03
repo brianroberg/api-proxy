@@ -402,6 +402,33 @@ class TestDescribeRequest:
         assert notifications.describe_request(_pending(**overrides)) == expected
 
 
+@pytest.mark.parametrize(
+    "add, remove, expected",
+    [
+        (["TRASH"], None, "Trash message (TRASH label): Lunch plans"),
+        (["Label_7", "Label_8", "trash"], ["INBOX"], "Trash message (TRASH label): Lunch plans"),
+        (["SPAM"], None, "Mark message as spam (SPAM label): Lunch plans"),
+        (None, ["TRASH"], "Untrash message (TRASH label): Lunch plans"),
+        (None, ["SPAM"], "Take message out of spam (SPAM label): Lunch plans"),
+        (["Label_7"], ["INBOX"], "Modify message labels: Lunch plans"),
+    ],
+)
+def test_a_label_change_that_trashes_says_so_in_its_title(
+    config_web_confirm, add, remove, expected
+):
+    # Review of #29, B1: the push for a trash by label read "Modify message labels",
+    # and a caller could bury TRASH among other labels on the card.
+    pending = _pending(
+        method="POST",
+        path="/gmail/v1/users/me/messages/m1/modify",
+        event_summary=None,
+        message_subject="Lunch plans",
+        labels_to_add=add,
+        labels_to_remove=remove,
+    )
+    assert notifications.describe_request(pending) == expected
+
+
 SENDER = "sentinel-sender@example.com"
 ATTENDEE = "sentinel-attendee@example.com"
 

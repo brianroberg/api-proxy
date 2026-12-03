@@ -31,11 +31,21 @@ dev = [
     "pytest-httpx>=0.30.0",
     "pytest-subtests>=0.11.0",
     "ruff>=0.2.0",
+    # Browser regression pass (tests/functional, `pytest -m functional`).
+    "regression-kit",
+    "pytest-playwright>=0.10.0",
+    # Pinned to the release whose Chromium build (1248) the other projects on this
+    # machine already use, so the pass needs no new browser download.
+    "playwright==1.64.0",
 ]
 
 [project.scripts]
 api-proxy = "api_proxy.main:main"
 api-proxy-keys = "api_proxy.keys:main"
+api-proxy-approval-password = "api_proxy.approval.password:main"
+
+[tool.uv.sources]
+regression-kit = { git = "https://github.com/brianroberg/regression-kit" }
 
 [build-system]
 requires = ["hatchling"]
@@ -48,6 +58,11 @@ packages = ["src/api_proxy"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
+# The browser pass (tests/functional) runs on its own: Playwright's sync API keeps
+# an event loop running in the main thread for the rest of the session, which
+# breaks every pytest-asyncio test collected after it. `pytest -m functional`
+# overrides this (the last -m wins).
+addopts = "-m 'not functional'"
 
 [tool.ruff]
 target-version = "py312"

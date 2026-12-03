@@ -6,10 +6,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api_proxy.approval.handlers import router
+from api_proxy.approval.password import hash_password
 from api_proxy.config import Config, ConfirmationMode, set_config
 from api_proxy.confirmation import ConfirmationOutcome
 from api_proxy.main import app
 from api_proxy.web_confirmation import get_web_queue, reset_web_queue
+
+# A fake password: these tests act as the logged-in approval page (the login
+# itself is tested in test_approval_login.py).
+FAKE_PASSWORD = "fake-approval-password-1"
+FAKE_HASH = hash_password(FAKE_PASSWORD, n=2**4)
 
 
 @pytest.fixture
@@ -21,6 +27,7 @@ def config_web_confirm(temp_dir, api_keys_file, token_file):
         confirmation_mode=ConfirmationMode.MODIFY,
         confirmation_timeout=5.0,
         web_confirmation=True,
+        approval_password_hash=FAKE_HASH,
     )
     set_config(config)
     return config
@@ -36,7 +43,9 @@ def web_client(config_web_confirm):
     # app after every test, so later tests saw them depending on order.
     routes_before = list(app.router.routes)
     app.include_router(router)
-    client = TestClient(app)
+    # The page's own script sends X-Approval-UI on approve and reject.
+    client = TestClient(app, headers={"X-Approval-UI": "1"})
+    assert client.post("/approval/login", data={"password": FAKE_PASSWORD}).status_code == 200
     yield client
     app.router.routes[:] = routes_before
 

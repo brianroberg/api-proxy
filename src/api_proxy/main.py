@@ -13,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from api_proxy.approval.password import PASSWORD_HASH_ENV, parse_password_hash
 from api_proxy.calendar.client import close_calendar_client
 from api_proxy.calendar.handlers import router as calendar_router
 from api_proxy.config import Config, ConfirmationMode, parse_exempt_calendars, set_config
@@ -156,7 +157,8 @@ def is_allowed_path(path: str, method: str) -> bool:
     if path_lower in ("/docs", "/openapi.json", "/redoc"):
         return True
 
-    # Approval UI endpoints (no auth, assumes localhost deployment)
+    # Approval UI endpoints: the approval router does its own login
+    # (approval/handlers.py; CLAUDE.md invariant 5)
     if path_lower.startswith("/approval"):
         return True
 
@@ -415,6 +417,30 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _check_approval_password(encoded: str | None) -> None:
+    """Log, without the value, when the approval page cannot let anyone in."""
+    consequence = (
+        "the approval page answers 503 to everyone, so no request can be approved, "
+        "until it is fixed (make it with api-proxy-approval-password) and the proxy "
+        "restarted"
+    )
+    if encoded is None:
+        logger.error(f"{PASSWORD_HASH_ENV} is not set: {consequence}")
+        return
+    try:
+        n, *_ = parse_password_hash(encoded)
+    except ValueError as e:
+        logger.error(f"{e}: {consequence}")
+        return
+    if n < 2**14:
+        # Not refused, since the tests' own hashes use a low cost for speed; the command
+        # makes n = 2**15 (review of #29, round 2, S5).
+        logger.warning(
+            f"{PASSWORD_HASH_ENV} has a low scrypt cost (n={n}, under 16384): make a new "
+            "one with api-proxy-approval-password"
+        )
+
+
 def main() -> int:
     """Main entry point."""
     args = parse_args()
@@ -444,6 +470,8 @@ def main() -> int:
         ntfy_url=args.ntfy_url,
         external_base_url=args.external_base_url,
         approval_exempt_calendars=parse_exempt_calendars(args.approval_exempt_calendars),
+        # Environment only, never a flag: a flag's value shows in the process list.
+        approval_password_hash=os.environ.get(PASSWORD_HASH_ENV, "").strip() or None,
     )
     set_config(config)
 
@@ -462,6 +490,7 @@ def main() -> int:
             config.port,
         )
         logger.info(f"Web-based confirmation enabled at {approval_url}")
+        _check_approval_password(config.approval_password_hash)
 
     logger.info(f"Starting API Proxy on {config.host}:{config.port}")
     logger.info(f"Confirmation mode: {confirmation_mode.value}")
@@ -479,6 +508,9 @@ def main() -> int:
             host=config.host,
             port=config.port,
             reload=args.reload,
+            # The client address is the connecting peer, never X-Forwarded-For: the
+            # approval page's wrong-password throttle counts by it.
+            proxy_headers=False,
         )
         return 0
     except KeyboardInterrupt:

@@ -32,11 +32,13 @@ def _fresh_approval_state():
     state around every test. Nothing did: one set_web_queue() call (what main()
     does under --web-confirm) made 8 later calendar tests fail."""
     from api_proxy import confirmation, notifications, web_confirmation
+    from api_proxy.approval import login
 
     def _reset():
         confirmation.reset_confirmation_handler()
         web_confirmation.reset_web_queue()
         notifications.reset_notification_state()
+        login.reset_login_state()
 
     _reset()
     yield

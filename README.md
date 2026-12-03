@@ -333,6 +333,16 @@ curl -X GET "http://localhost:8000/gmail/v1/users/me/labels/INBOX" \
 
 Add or remove labels from a message.
 
+**Approval:** in the default `--confirm-modify` mode a label change runs without a
+prompt, except one that adds or removes the system label `TRASH` or `SPAM` (in any
+case). Adding either is trashing by another name, so it waits for the operator as
+`.../trash` does; removing either waits as `.../untrash` does. `--confirm-all`
+prompts for every label change and `--no-confirm` for none.
+
+Each label ID must have the form Gmail's IDs have (letters, digits, `_` and `-`:
+`TRASH`, `CATEGORY_SOCIAL`, `Label_12`); any other is refused with 400 before
+anything is asked or sent.
+
 **Request Body:**
 ```json
 {
@@ -892,7 +902,7 @@ For containerized deployments where console stdin is unavailable, the proxy supp
 uv run api-proxy --web-confirm --confirm-modify
 ```
 
-This starts a web UI at `http://localhost:8000/approval/` where operators can view pending requests and approve or reject them.
+This starts a web UI at `http://localhost:8000/approval/` where operators, once logged in (see [Logging In to the Approval Page](#logging-in-to-the-approval-page)), can view pending requests and approve or reject them.
 
 **Features:**
 - Real-time updates via Server-Sent Events (SSE)
@@ -921,7 +931,72 @@ AI Agent → HTTP Request
     NO → Forward immediately
 ```
 
-**Note:** The approval UI has no authentication and assumes localhost-only deployment. Do not expose the approval endpoints to untrusted networks.
+### Logging In to the Approval Page
+
+The approval page and its API need a login. Without one, `GET /approval/` answers
+401 with a password form and every `/approval/api/...` route answers 401. An API
+key for the proxy's Gmail and Calendar routes is not a login, so an agent that
+calls the proxy cannot approve its own gated request.
+
+**Setting the password.** Run `uv run api-proxy-approval-password`. It prompts for
+the password twice without echoing it and prints one line,
+`APPROVAL_PASSWORD_HASH=scrypt:...`. Put that line in the proxy's environment and
+restart the proxy. The proxy is given this scrypt hash, not the password, and
+the hash has no `$`, so a compose `.env` file keeps it intact. The command refuses
+fewer than 12 characters; a password manager's generated password is best.
+
+If `APPROVAL_PASSWORD_HASH` is unset or malformed, the proxy still starts and serves
+its Gmail and Calendar routes, logs an ERROR at startup, and the approval page
+answers 503 to everyone. A gated request then cannot be approved and expires.
+
+**Checking it after a deploy.** From a machine that is not logged in, such as the
+agent's container:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://<proxy>:8000/approval/api/queue
+```
+
+`401` means the login is on. `503` means the hash didn't take (the startup log
+names `APPROVAL_PASSWORD_HASH`). `404` means the proxy runs without `--web-confirm`.
+`000` means no connection. `200` means the page is open: stop and revert.
+
+**Undoing it.** The login came in with the gate on TRASH and SPAM label changes
+(see Modify Message Labels). Going back to a build without them reopens the approval
+page to any caller that can reach the proxy, which can then approve its own gated
+requests, and lets a label change trash mail with no prompt. There is nothing to
+migrate, and the `APPROVAL_PASSWORD_HASH` line can stay, since such a build ignores it.
+
+**Logging in.** Open the page, or tap the "Review" button of an ntfy push, and
+enter the password. After a login from a push the page opens at the request the
+push linked to. The login is a cookie that lasts 30 days, or until the proxy
+restarts: a restart ends every login, which is also how to log every device out
+(after losing a phone, say). The cookie is `HttpOnly` and `SameSite=Lax`, scoped to
+`/approval`, and marked `Secure` when `--external-base-url` starts with `https://`.
+Over plain http a browser drops a `Secure` cookie, so it is not marked there.
+
+A login works only from the address the proxy saw it made from. A browser sends the
+cookie to every port on the page's hostname, so another listener there could receive
+it; from another address the proxy refuses it. Where the proxy sees every caller at
+one address (behind a reverse proxy, say), this tells no one apart. Serving the page on a hostname where nothing else
+listens keeps the cookie from other listeners at all. If the address the proxy sees
+for your phone changes (another network, say), log in again.
+
+**Wrong passwords.** Logins from an address are refused (429) while five of its
+attempts in the last 15 minutes failed, so a caller that keeps failing from that
+address keeps it blocked; the log names the address on each refused or failed
+attempt. A login already made keeps working. Attempts posted by a page on another
+site are counted apart from the page's own: a browser names the posting page in the
+`Origin` header, and only the external base URL's origin (or, without one, the
+address the request was sent to) counts as the page's. So a page on another site,
+open in your browser, can use up only its own attempts, not the page's. The header
+never refuses a login, since a proxy in front can make the page's own form look
+foreign (by rewriting `Host`, or with a no-referrer policy); such a login is just
+counted with the other site's. A page reached under a name it rebinds to the
+proxy's address is counted apart as well when `--external-base-url` is set.
+
+**Approve and reject** also need the header `X-Approval-UI: 1`, which the page's
+own script sends. A request without it, such as one made by a form on another
+site through a logged-in browser, is refused with 403.
 
 ### Approval Notifications (ntfy)
 
@@ -963,7 +1038,25 @@ of the operator at the terminal.
 
 ## Approval UI API Reference
 
-These internal endpoints power the web-based approval UI. They require no authentication (localhost assumption).
+These internal endpoints power the web-based approval UI. Each needs a login, the
+session cookie set by `POST /approval/login` (see
+[Logging In to the Approval Page](#logging-in-to-the-approval-page)). Without one they
+answer `401`; with no usable `APPROVAL_PASSWORD_HASH` they answer `503`.
+
+### Log In
+
+`POST /approval/login`
+
+Form-encoded body (at most 4 KB): `password`, and optionally `next`, a request id
+to open after the login.
+
+**Responses:**
+- `303` to `/approval/` (or `/approval/#<next>`) with the session cookie: the password was right
+- `401` with the login form: wrong password
+- `429`: five failed attempts from this address within the last 15 minutes
+- `413`: the body is over 4 KB
+- `400`: not the login form (more fields than it has)
+- `503`: no usable `APPROVAL_PASSWORD_HASH`
 
 ### List Pending Requests
 
@@ -1005,7 +1098,11 @@ Approve a pending request, allowing it to proceed to the backend.
 }
 ```
 
+Needs the header `X-Approval-UI: 1`, which the approval page's script sends.
+
 **Errors:**
+- `401` - Not logged in
+- `403` - No `X-Approval-UI: 1` header
 - `404` - Request not found or already processed
 
 ### Reject Request
@@ -1022,7 +1119,11 @@ Reject a pending request, returning 403 to the original caller.
 }
 ```
 
+Needs the header `X-Approval-UI: 1`, which the approval page's script sends.
+
 **Errors:**
+- `401` - Not logged in
+- `403` - No `X-Approval-UI: 1` header
 - `404` - Request not found or already processed
 
 ### Event Stream (SSE)
@@ -1040,7 +1141,7 @@ Server-Sent Events stream for real-time queue updates.
 
 **Example:**
 ```bash
-curl -N http://localhost:8000/approval/api/events
+curl -N -b "approval_session=<session cookie>" http://localhost:8000/approval/api/events
 # data: {"event": "connected", "pending": [...]}
 # data: {"event": "request_added", "pending": [...]}
 ```
@@ -1049,7 +1150,8 @@ curl -N http://localhost:8000/approval/api/events
 
 `GET /approval/`
 
-Serves the approval web interface (HTML page).
+Serves the approval web interface (HTML page) when logged in. Otherwise it answers
+`401` with the login form, or `503` when no usable `APPROVAL_PASSWORD_HASH` is set.
 
 ## Configuration
 
@@ -1082,6 +1184,7 @@ uv run api-proxy [OPTIONS]
 |----------|-------------|
 | `API_KEYS_FILE` | Path to API keys file (alternative to `--api-keys-file`) |
 | `NTFY_TOKEN` | Bearer token for approval notifications via ntfy. Unset disables notifications. Never logged or echoed |
+| `APPROVAL_PASSWORD_HASH` | scrypt hash of the approval page's password, made with `api-proxy-approval-password`. Unset or malformed: the approval page answers 503 to everyone. Read from the environment only, never a flag. See [Logging In to the Approval Page](#logging-in-to-the-approval-page) |
 | `EXTERNAL_BASE_URL` | Externally reachable base URL for the dashboard deep link in approval notifications (alternative to `--external-base-url`; the flag wins when both are set). Blank counts as unset |
 | `APPROVAL_EXEMPT_CALENDARS` | Comma-separated calendar ids whose event writes (create/update/patch/delete) bypass the approval gate; exact-id match after URL decoding (alternative to `--approval-exempt-calendars`; the flag wins when both are set). Blank counts as unset — no exemptions. See [Approval-Exempt Calendars](#approval-exempt-calendars) |
 
@@ -1148,6 +1251,7 @@ The proxy logs:
 - Blocked operation attempts (WARNING level)
 - Confirmation decisions (INFO level)
 - Approval bypasses for exempt calendars, with the calendar id (INFO level)
+- Approval page logins, with the connecting address: succeeded (INFO), failed or throttled (WARNING)
 
 Sensitive data is **never** logged:
 - Full API keys (only name or last 4 characters)
