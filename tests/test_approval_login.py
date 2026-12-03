@@ -532,3 +532,29 @@ def test_an_open_event_stream_stops_when_its_login_ends(clock):
         return [e async for e in while_logged_in(events(), token, "100.64.0.40")]
 
     assert asyncio.run(collect()) == ["data: 0\n\n"]
+
+
+# --- claims the code makes that had no test (review of #29, C6) ----------------------
+
+
+def test_a_cross_origin_preflight_for_approve_is_granted_nothing(phone):
+    # login.py: a script on another origin can't send X-Approval-UI without a CORS
+    # preflight the proxy never grants.
+    response = phone.options(
+        f"/approval/api/{REQUEST_ID}/approve",
+        headers={
+            "Origin": "https://elsewhere.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "x-approval-ui",
+        },
+    )
+    assert not any(h.lower().startswith("access-control-allow") for h in response.headers)
+
+
+def test_no_session_token_reaches_the_log(phone, caplog):
+    caplog.set_level(logging.DEBUG)
+    assert log_in(phone).status_code == 303
+    token = phone.cookies.get(login.SESSION_COOKIE)
+    assert token
+    assert phone.get("/approval/api/queue").status_code == 200
+    assert token not in caplog.text

@@ -143,3 +143,12 @@ def test_parameters_this_machine_cannot_run_or_should_not_are_refused(n, r):
 
 def test_the_default_parameters_are_accepted():
     pw.parse_password_hash(pw.hash_password("fake-password-123"))
+
+
+@pytest.mark.parametrize("field, value", [(2, pw.MAX_R + 1), (3, pw.MAX_P + 1)], ids=["r", "p"])
+def test_r_and_p_past_their_bounds_are_refused(field, value):
+    # Review of #29, C6: only n's bound had a test.
+    parts = pw.hash_password("fake-password-123", **FAST).split(":")
+    parts[field] = str(value)
+    with pytest.raises(ValueError):
+        pw.parse_password_hash(":".join(parts))

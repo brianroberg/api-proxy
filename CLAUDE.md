@@ -123,8 +123,10 @@ uv run pytest tests/test_security.py -v
    form and `POST /approval/login` answers 401 without the session cookie, and 503
    with no usable `APPROVAL_PASSWORD_HASH`. An API key is not a login. Approve and
    reject also need `X-Approval-UI: 1` (`tests/test_approval_login.py`)
-6. **A label change cannot trash ungated** - a modify that adds or removes `TRASH` or
-   `SPAM` is gated like trash/untrash (`tests/test_trash_label_gate.py`)
+6. **A label change that trashes is gated like trash** - a modify that adds or removes
+   `TRASH` or `SPAM` waits for approval whenever trash/untrash would (`--no-confirm`
+   gates neither), and a label ID not of Gmail's ID form is refused
+   (`tests/test_trash_label_gate.py`)
 
 ## File Locations
 
