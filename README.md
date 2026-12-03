@@ -949,6 +949,21 @@ If `APPROVAL_PASSWORD_HASH` is unset or malformed, the proxy still starts and se
 its Gmail and Calendar routes, logs an ERROR at startup, and the approval page
 answers 503 to everyone. A gated request then cannot be approved and expires.
 
+**Checking it after a deploy.** From a machine that is not logged in, such as the
+agent's container:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://<proxy>:8000/approval/api/queue
+```
+
+`401` means the login is on. `503` means the hash didn't take (the startup log
+names `APPROVAL_PASSWORD_HASH`). `404` means the proxy runs without `--web-confirm`.
+`000` means no connection. `200` means the page is open: stop and revert.
+
+**Undoing it.** Revert the change and redeploy the previous image. There is nothing
+to migrate, and the `APPROVAL_PASSWORD_HASH` line can stay, since code without the
+login ignores it.
+
 **Logging in.** Open the page, or tap the "Review" button of an ntfy push, and
 enter the password. After a login from a push the page opens at the request the
 push linked to. The login is a cookie that lasts 30 days, or until the proxy
