@@ -102,3 +102,44 @@ def test_the_command_refuses_a_password_under_twelve_characters(monkeypatch, cap
     assert code == 1
     assert out.out == ""
     assert "12" in out.err
+
+
+# --- a hash that parses but would weaken or break the check (review of #29, A3/C1) -------
+
+
+def _cut(encoded: str, field: int, keep: int) -> str:
+    parts = encoded.split(":")
+    parts[field] = parts[field][:keep]
+    return ":".join(parts)
+
+
+def test_a_truncated_hash_is_refused_not_used_as_a_shorter_one():
+    # A paste cut inside the last field once parsed, and verify derived only that many
+    # bytes: a one-byte key let about 1 in 256 wrong passwords in.
+    encoded = pw.hash_password("fake-password-123", **FAST)
+    with pytest.raises(ValueError):
+        pw.parse_password_hash(_cut(encoded, 5, 2))
+    assert not pw.verify_password("fake-password-123", _cut(encoded, 5, 2))
+
+
+def test_a_short_salt_is_refused():
+    encoded = pw.hash_password("fake-password-123", salt=b"12345678", **FAST)
+    with pytest.raises(ValueError):
+        pw.parse_password_hash(encoded)
+
+
+@pytest.mark.parametrize(
+    "n, r",
+    [(2**20, 8), (2**19, 15), (2**16, 1)],
+    ids=["over the memory cap", "0.9 GiB per login", "N too large for r=1"],
+)
+def test_parameters_this_machine_cannot_run_or_should_not_are_refused(n, r):
+    encoded = pw.hash_password("fake-password-123", **FAST)
+    parts = encoded.split(":")
+    parts[1], parts[2] = str(n), str(r)
+    with pytest.raises(ValueError):
+        pw.parse_password_hash(":".join(parts))
+
+
+def test_the_default_parameters_are_accepted():
+    pw.parse_password_hash(pw.hash_password("fake-password-123"))

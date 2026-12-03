@@ -131,7 +131,7 @@ def test_default_confirmation_timeout_stays_below_the_callers_330s():
 
 # --- the approval page's password (S2) ----------------------------------------------
 
-FAKE_HASH = "scrypt:16:8:1:c2FsdHNhbHRzYWx0:aGFzaGhhc2hoYXNoaGFzaA"
+FAKE_HASH = "scrypt:16:8:1:c2FsdHNhbHRzYWx0c2FsdA:aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g"  # a 16-byte salt and a 32-byte key, both fake
 
 
 def test_the_password_hash_comes_from_the_environment(run_main, monkeypatch):

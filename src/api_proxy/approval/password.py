@@ -31,10 +31,11 @@ SALT_BYTES = 16
 KEY_BYTES = 32
 
 # Bounds on a hash read from the environment, so a mistyped value cannot make each
-# login allocate gigabytes.
+# login allocate gigabytes, or fail at every login instead of at startup.
 MAX_N = 2**20
 MAX_R = 16
 MAX_P = 4
+MAX_SCRYPT_BYTES = 256 * 1024 * 1024  # scrypt uses about 128 * r * n bytes
 
 _B64 = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -92,9 +93,17 @@ def parse_password_hash(encoded: str) -> tuple[int, int, int, bytes, bytes]:
         raise ValueError(f"{PASSWORD_HASH_ENV} has a non-numeric scrypt parameter") from None
     if n < 2 or n & (n - 1) or n > MAX_N or not 1 <= r <= MAX_R or not 1 <= p <= MAX_P:
         raise ValueError(f"{PASSWORD_HASH_ENV} has scrypt parameters out of range")
+    # Parameters OpenSSL refuses (n must be below 2**(16r)), or that would cost more
+    # than MAX_SCRYPT_BYTES per login, fail here at startup, not at each login.
+    if 128 * r * n > MAX_SCRYPT_BYTES or n >= 2 ** (16 * r):
+        raise ValueError(f"{PASSWORD_HASH_ENV} has scrypt parameters this proxy won't run")
     salt, key = _b64decode(parts[4]), _b64decode(parts[5])
     if not salt or not key:
         raise ValueError(f"{PASSWORD_HASH_ENV} has an empty salt or hash")
+    # A paste cut short would otherwise give a shorter key, which verify would match
+    # against a shorter derivation: a one-byte key lets 1 in 256 wrong passwords in.
+    if len(salt) < SALT_BYTES or len(key) != KEY_BYTES:
+        raise ValueError(f"{PASSWORD_HASH_ENV} has a salt or hash of the wrong length (cut short?)")
     return n, r, p, salt, key
 
 
