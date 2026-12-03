@@ -428,9 +428,17 @@ def _check_approval_password(encoded: str | None) -> None:
         logger.error(f"{PASSWORD_HASH_ENV} is not set: {consequence}")
         return
     try:
-        parse_password_hash(encoded)
+        n, *_ = parse_password_hash(encoded)
     except ValueError as e:
         logger.error(f"{e}: {consequence}")
+        return
+    if n < 2**14:
+        # Not refused, since the tests' own hashes use a low cost for speed; the command
+        # makes n = 2**15 (review of #29, round 2, S5).
+        logger.warning(
+            f"{PASSWORD_HASH_ENV} has a low scrypt cost (n={n}, under 16384): make a new "
+            "one with api-proxy-approval-password"
+        )
 
 
 def main() -> int:

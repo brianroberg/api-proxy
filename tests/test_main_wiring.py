@@ -193,3 +193,19 @@ def test_uvicorn_ignores_forwarded_headers_so_the_login_throttle_counts_the_real
     default) could set X-Forwarded-For and take a new address for every guess."""
     mock_run = run_main("--web-confirm")
     assert mock_run.call_args.kwargs.get("proxy_headers") is False
+
+
+def test_a_hash_with_a_low_work_factor_is_warned_about_at_startup(caplog):
+    # Review of #29, round 2, S5: a hand-edited n=2 parsed silently. The tests' own
+    # hashes use a low n for speed, so it is a warning, not a refusal.
+    import logging
+
+    from api_proxy.approval.password import hash_password
+    from api_proxy.main import _check_approval_password
+
+    caplog.set_level(logging.WARNING)
+    _check_approval_password(hash_password("fake-password-123", n=2**4))
+    assert "low scrypt cost" in caplog.text
+    caplog.clear()
+    _check_approval_password(hash_password("fake-password-123"))
+    assert caplog.text == ""
