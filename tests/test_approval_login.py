@@ -104,6 +104,24 @@ def test_without_a_login_every_approval_api_route_answers_401(phone, method, pat
     assert response.json()["error"] == "auth_error"
 
 
+def test_every_approval_route_but_the_page_and_the_login_depends_on_require_login():
+    # Review of #29: the test above lists routes by hand, so a new route without the
+    # login would fail nothing (CLAUDE.md invariant 5 says "every"). This reads the
+    # router itself. The page (GET /approval/) checks the login in its own body.
+    from fastapi.routing import APIRoute
+
+    from api_proxy.approval.handlers import require_login
+
+    unchecked = []
+    for route in router.routes:
+        if not isinstance(route, APIRoute) or route.path in ("/approval/", "/approval/login"):
+            continue
+        if require_login not in [d.call for d in route.dependant.dependencies]:
+            unchecked.append(route.path)
+    assert unchecked == []
+    assert len([r for r in router.routes if isinstance(r, APIRoute)]) >= 6
+
+
 def test_an_api_key_does_not_open_the_approval_page(phone, auth_headers):
     # A caller of the proxy's Gmail/Calendar API holds a key; that is not a login.
     assert phone.get("/approval/api/queue", headers=auth_headers).status_code == 401
