@@ -75,7 +75,7 @@ def _password_hash() -> str | None:
 
 
 def _logged_in(request: Request) -> bool:
-    return get_sessions().valid(request.cookies.get(SESSION_COOKIE))
+    return get_sessions().valid(request.cookies.get(SESSION_COOKIE), _peer(request))
 
 
 def _peer(request: Request) -> str:
@@ -230,7 +230,7 @@ async def log_in(request: Request):
     response = RedirectResponse(target, status_code=303)
     response.set_cookie(
         SESSION_COOKIE,
-        get_sessions().create(),
+        get_sessions().create(peer),
         max_age=SESSION_LIFETIME_SECONDS,
         path="/approval",
         httponly=True,

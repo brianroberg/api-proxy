@@ -117,6 +117,24 @@ def test_a_made_up_session_cookie_is_refused(phone):
     assert phone.get("/approval/").status_code == 401
 
 
+def test_a_login_cookie_replayed_from_another_address_is_refused(
+    mounted, api_keys_file, token_file
+):
+    # Review of #29, A1: cookies aren't isolated by port, so any listener on the page's
+    # hostname can receive the session cookie; it then works only from the address the
+    # login was made from.
+    _config(api_keys_file, token_file)
+    phone = TestClient(app, client=("100.64.0.40", 50000))
+    assert log_in(phone).status_code == 303
+    cookie = phone.cookies.get(login.SESSION_COOKIE)
+    assert phone.get("/approval/api/queue").status_code == 200
+
+    elsewhere = TestClient(app, client=("172.18.0.5", 40000))
+    elsewhere.cookies.set(login.SESSION_COOKIE, cookie, path="/approval")
+    assert elsewhere.get("/approval/api/queue").status_code == 401
+    assert elsewhere.post(f"/approval/api/{REQUEST_ID}/approve", headers=UI).status_code == 401
+
+
 def test_without_a_login_a_pending_request_cannot_be_approved(phone):
     queue = get_web_queue()
     loop = asyncio.new_event_loop()
@@ -371,11 +389,11 @@ def test_the_session_store_keeps_at_most_20_logins_and_drops_the_oldest():
     store = login.SessionStore(clock=lambda: now["t"])
     tokens = []
     for _ in range(21):
-        tokens.append(store.create())
+        tokens.append(store.create("100.64.0.40"))
         now["t"] += 1
 
-    assert not store.valid(tokens[0])
-    assert all(store.valid(t) for t in tokens[1:])
+    assert not store.valid(tokens[0], "100.64.0.40")
+    assert all(store.valid(t, "100.64.0.40") for t in tokens[1:])
 
 
 def test_the_throttle_counts_each_peer_separately():

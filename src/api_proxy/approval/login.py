@@ -34,7 +34,12 @@ Clock = Callable[[], float]
 
 
 class SessionStore:
-    """Logins: token -> expiry, in memory. At most `limit`, dropping the oldest."""
+    """
+    Logins: token -> (expiry, address), in memory. At most `limit`, dropping the
+    oldest. A login is valid only from the address it was made from: cookies are not
+    isolated by port, so another listener on the page's hostname can receive the
+    cookie, and must not be able to replay it (review of #29, A1).
+    """
 
     def __init__(
         self,
@@ -45,27 +50,28 @@ class SessionStore:
         self._lifetime = lifetime
         self._limit = limit
         self._clock = clock
-        self._expiry: dict[str, float] = {}
+        self._logins: dict[str, tuple[float, str]] = {}
 
-    def create(self) -> str:
+    def create(self, peer: str) -> str:
         now = self._clock()
-        self._expiry = {t: e for t, e in self._expiry.items() if e > now}
-        while len(self._expiry) >= self._limit:
-            del self._expiry[min(self._expiry, key=self._expiry.__getitem__)]
+        self._logins = {t: v for t, v in self._logins.items() if v[0] > now}
+        while len(self._logins) >= self._limit:
+            del self._logins[min(self._logins, key=lambda t: self._logins[t][0])]
         token = secrets.token_urlsafe(32)
-        self._expiry[token] = now + self._lifetime
+        self._logins[token] = (now + self._lifetime, peer)
         return token
 
-    def valid(self, token: str | None) -> bool:
+    def valid(self, token: str | None, peer: str) -> bool:
         if not token:
             return False
-        expiry = self._expiry.get(token)
-        if expiry is None:
+        login = self._logins.get(token)
+        if login is None:
             return False
+        expiry, made_from = login
         if self._clock() >= expiry:
-            del self._expiry[token]
+            del self._logins[token]
             return False
-        return True
+        return made_from == peer
 
 
 class LoginThrottle:
