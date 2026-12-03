@@ -266,6 +266,10 @@ async def log_in(request: Request):
         return _login_page("Wrong password.", next_id=next_id)
 
     throttle.succeeded(bucket)
+    # A browser logging in again, after its address changed say, presents its old
+    # cookie: drop that login, so moving between networks doesn't fill the store and
+    # push other devices out (review of #29, T3).
+    get_sessions().drop(request.cookies.get(SESSION_COOKIE))
     logger.info(f"Approval page login succeeded from {peer}")
     target = f"/approval/#{next_id}" if _REQUEST_ID.fullmatch(next_id) else "/approval/"
     response = RedirectResponse(target, status_code=303)

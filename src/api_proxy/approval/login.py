@@ -61,6 +61,11 @@ class SessionStore:
         self._logins[token] = (now + self._lifetime, peer)
         return token
 
+    def drop(self, token: str | None) -> None:
+        """Forget a login (the one a browser presents when it logs in again)."""
+        if token:
+            self._logins.pop(token, None)
+
     def valid(self, token: str | None, peer: str) -> bool:
         if not token:
             return False

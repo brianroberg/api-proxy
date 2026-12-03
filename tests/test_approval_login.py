@@ -129,6 +129,25 @@ def test_an_api_key_does_not_open_the_approval_page(phone, auth_headers):
     assert response.status_code == 401
 
 
+def test_a_new_login_drops_the_session_the_browser_presented(mounted, api_keys_file, token_file):
+    # Review of #29, T3: after an address change each new login added a session and kept
+    # the old one, so a phone moving between networks filled the 20-login store and
+    # pushed other devices' logins out.
+    _config(api_keys_file, token_file)
+    at_home = TestClient(app, client=("100.64.0.40", 50000))
+    assert log_in(at_home).status_code == 303
+    old = at_home.cookies.get(login.SESSION_COOKIE)
+
+    elsewhere = TestClient(app, client=("100.64.0.41", 50000))
+    elsewhere.cookies.set(login.SESSION_COOKIE, old, path="/approval")
+    assert elsewhere.get("/approval/api/queue").status_code == 401
+    assert log_in(elsewhere).status_code == 303
+
+    back = TestClient(app, client=("100.64.0.40", 50001))
+    back.cookies.set(login.SESSION_COOKIE, old, path="/approval")
+    assert back.get("/approval/api/queue").status_code == 401
+
+
 def test_a_made_up_session_cookie_is_refused(phone):
     phone.cookies.set(login.SESSION_COOKIE, "not-a-session", path="/approval")
     assert phone.get("/approval/api/queue").status_code == 401
