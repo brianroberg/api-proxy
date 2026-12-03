@@ -161,11 +161,30 @@ def describe_request(pending: PendingRequest) -> str:
     elif path.endswith("/trash"):
         base = "Trash message"
     elif path.endswith("/modify"):
-        base = "Modify message labels"
+        base = _modify_title(pending.labels_to_add, pending.labels_to_remove)
     else:
         return f"{method} {path}"
     subject = pending.message_subject
     return f"{base}: {subject}" if subject else base
+
+
+def _modify_title(add: list[str] | None, remove: list[str] | None) -> str:
+    """
+    A label change that trashes says so (review of #29, B1): G6 gates a modify that
+    adds or removes TRASH or SPAM, and its push must not read like an ordinary label
+    change, wherever the caller puts the label in its list.
+    """
+    adds = {label.strip().upper() for label in add or []}
+    removes = {label.strip().upper() for label in remove or []}
+    if "TRASH" in adds:
+        return "Trash message (TRASH label)"
+    if "SPAM" in adds:
+        return "Mark message as spam (SPAM label)"
+    if "TRASH" in removes:
+        return "Untrash message (TRASH label)"
+    if "SPAM" in removes:
+        return "Take message out of spam (SPAM label)"
+    return "Modify message labels"
 
 
 def build_pending_notification(pending: PendingRequest) -> tuple[dict[str, str], str]:

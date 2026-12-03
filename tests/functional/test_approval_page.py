@@ -50,6 +50,14 @@ def test_a_wrong_password_keeps_the_login_form_with_a_message(live_app, page):
     expect(page.get_by_label("Password")).to_be_visible()
 
 
+def test_a_trash_label_card_says_so_in_a_row_of_its_own(live_app, page):
+    # Review of #29, B1: TRASH was one item in the green "Add labels" row.
+    page.goto(live_app.url("/approval/"))
+    log_in(page)
+    card = page.locator("[data-request-id]", has_text="Fictional receipt")
+    expect(card.locator(".labels-trash")).to_have_text(re.compile("Adds TRASH"))
+
+
 @pytest.mark.parametrize(
     "subject,button,toast",
     [

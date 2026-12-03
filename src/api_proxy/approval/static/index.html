@@ -193,6 +193,11 @@
             color: #dc3545;
         }
 
+        .detail-value.labels-trash {
+            color: #dc3545;
+            font-weight: 700;
+        }
+
         .actions {
             display: flex;
             gap: 12px;
@@ -429,6 +434,19 @@
 
                 if (request.draft_thread_id) {
                     details.appendChild(createDetailRow('Thread', request.draft_thread_id + ' (attaches to existing conversation)'));
+                }
+
+                // A label change that trashes gets a row of its own, first (review of
+                // #29, B1): TRASH or SPAM is not to be one item in a long green list.
+                const trashLike = (labels) => (labels || []).filter(
+                    (l) => ['TRASH', 'SPAM'].includes(String(l).trim().toUpperCase()));
+                const trashAdds = trashLike(request.labels_to_add);
+                const trashRemoves = trashLike(request.labels_to_remove);
+                if (trashAdds.length > 0 || trashRemoves.length > 0) {
+                    const parts = [];
+                    if (trashAdds.length > 0) parts.push('Adds ' + trashAdds.join(', '));
+                    if (trashRemoves.length > 0) parts.push('Removes ' + trashRemoves.join(', '));
+                    details.appendChild(createDetailRow('Trash or spam', parts.join('; '), 'labels-trash'));
                 }
 
                 if (request.labels_to_add && request.labels_to_add.length > 0) {
