@@ -134,16 +134,16 @@ def test_a_new_login_drops_the_session_the_browser_presented(mounted, api_keys_f
     # the old one, so a phone moving between networks filled the 20-login store and
     # pushed other devices' logins out.
     _config(api_keys_file, token_file)
-    at_home = TestClient(app, client=("100.64.0.40", 50000))
+    at_home = TestClient(app, client=("198.51.100.40", 50000))
     assert log_in(at_home).status_code == 303
     old = at_home.cookies.get(login.SESSION_COOKIE)
 
-    elsewhere = TestClient(app, client=("100.64.0.41", 50000))
+    elsewhere = TestClient(app, client=("198.51.100.41", 50000))
     elsewhere.cookies.set(login.SESSION_COOKIE, old, path="/approval")
     assert elsewhere.get("/approval/api/queue").status_code == 401
     assert log_in(elsewhere).status_code == 303
 
-    back = TestClient(app, client=("100.64.0.40", 50001))
+    back = TestClient(app, client=("198.51.100.40", 50001))
     back.cookies.set(login.SESSION_COOKIE, old, path="/approval")
     assert back.get("/approval/api/queue").status_code == 401
 
@@ -161,12 +161,12 @@ def test_a_login_cookie_replayed_from_another_address_is_refused(
     # hostname can receive the session cookie; it then works only from the address the
     # login was made from.
     _config(api_keys_file, token_file)
-    phone = TestClient(app, client=("100.64.0.40", 50000))
+    phone = TestClient(app, client=("198.51.100.40", 50000))
     assert log_in(phone).status_code == 303
     cookie = phone.cookies.get(login.SESSION_COOKIE)
     assert phone.get("/approval/api/queue").status_code == 200
 
-    elsewhere = TestClient(app, client=("172.18.0.5", 40000))
+    elsewhere = TestClient(app, client=("203.0.113.5", 40000))
     elsewhere.cookies.set(login.SESSION_COOKIE, cookie, path="/approval")
     assert elsewhere.get("/approval/api/queue").status_code == 401
     assert elsewhere.post(f"/approval/api/{REQUEST_ID}/approve", headers=UI).status_code == 401
@@ -336,11 +336,11 @@ def test_wrong_passwords_from_one_address_dont_block_another(
     mounted, api_keys_file, token_file, clock
 ):
     _config(api_keys_file, token_file)
-    guesser = TestClient(app, client=("172.18.0.5", 40000))
+    guesser = TestClient(app, client=("203.0.113.5", 40000))
     for _ in range(5):
         assert log_in(guesser, password="fake-approval-password-2").status_code == 401
     assert log_in(guesser).status_code == 429
-    phone = TestClient(app, client=("100.64.0.40", 50000))
+    phone = TestClient(app, client=("198.51.100.40", 50000))
     assert log_in(phone).status_code == 303
 
 
@@ -348,9 +348,9 @@ def test_a_login_already_made_keeps_working_while_its_address_is_blocked(
     mounted, api_keys_file, token_file, clock
 ):
     _config(api_keys_file, token_file)
-    phone = TestClient(app, client=("100.64.0.40", 50000))
+    phone = TestClient(app, client=("198.51.100.40", 50000))
     assert log_in(phone).status_code == 303
-    same_address = TestClient(app, client=("100.64.0.40", 50001))
+    same_address = TestClient(app, client=("198.51.100.40", 50001))
     for _ in range(5):
         assert log_in(same_address, password="fake-approval-password-2").status_code == 401
     assert log_in(same_address).status_code == 429
@@ -542,11 +542,11 @@ def test_the_session_store_keeps_at_most_20_logins_and_drops_the_oldest():
     store = login.SessionStore(clock=lambda: now["t"])
     tokens = []
     for _ in range(21):
-        tokens.append(store.create("100.64.0.40"))
+        tokens.append(store.create("198.51.100.40"))
         now["t"] += 1
 
-    assert not store.valid(tokens[0], "100.64.0.40")
-    assert all(store.valid(t, "100.64.0.40") for t in tokens[1:])
+    assert not store.valid(tokens[0], "198.51.100.40")
+    assert all(store.valid(t, "198.51.100.40") for t in tokens[1:])
 
 
 def test_the_throttle_counts_each_peer_separately():
@@ -593,7 +593,7 @@ def test_an_open_event_stream_stops_when_its_login_ends(clock):
     from api_proxy.approval.handlers import while_logged_in
 
     sessions = login.get_sessions()
-    token = sessions.create("100.64.0.40")
+    token = sessions.create("198.51.100.40")
 
     async def events():
         for n in range(3):
@@ -602,7 +602,7 @@ def test_an_open_event_stream_stops_when_its_login_ends(clock):
             yield f"data: {n}\n\n"
 
     async def collect():
-        return [e async for e in while_logged_in(events(), token, "100.64.0.40")]
+        return [e async for e in while_logged_in(events(), token, "198.51.100.40")]
 
     assert asyncio.run(collect()) == ["data: 0\n\n"]
 
