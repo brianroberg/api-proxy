@@ -255,6 +255,19 @@ def test_a_login_body_over_4_kb_is_refused_without_checking_it(phone):
     verify.assert_not_called()
 
 
+def test_a_login_body_with_more_than_four_fields_is_a_400_not_a_500(phone, caplog):
+    # Review of #29, A4/C4: parse_qs's max_num_fields raised ValueError, an unhandled 500.
+    caplog.set_level(logging.INFO)
+    response = phone.post(
+        "/approval/login",
+        data={"password": FAKE_PASSWORD, "next": "x", "a": "1", "b": "2", "c": "3"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 400
+    assert "approval_session" not in response.headers.get("set-cookie", "")
+    assert "Approval page login refused (not a login form) from testclient" in caplog.text
+
+
 # --- approve and reject come only from the page -----------------------------------
 
 

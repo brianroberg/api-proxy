@@ -180,7 +180,12 @@ async def log_in(request: Request):
     body = await _read_limited(request, MAX_LOGIN_BODY_BYTES)
     if body is None:
         return _login_page("That request was too large.", status_code=413)
-    fields = parse_qs(body.decode("utf-8", errors="replace"), max_num_fields=4)
+    try:
+        fields = parse_qs(body.decode("utf-8", errors="replace"), max_num_fields=4)
+    except ValueError:
+        # More fields than the form has (parse_qs's max_num_fields): not a login form.
+        logger.warning(f"Approval page login refused (not a login form) from {peer}")
+        return _login_page("That request was not the login form.", status_code=400)
     password = fields.get("password", [""])[0]
     next_id = fields.get("next", [""])[0]
 
