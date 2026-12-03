@@ -157,7 +157,8 @@ def is_allowed_path(path: str, method: str) -> bool:
     if path_lower in ("/docs", "/openapi.json", "/redoc"):
         return True
 
-    # Approval UI endpoints (no auth, assumes localhost deployment)
+    # Approval UI endpoints: the approval router does its own login
+    # (approval/handlers.py; CLAUDE.md invariant 5)
     if path_lower.startswith("/approval"):
         return True
 
