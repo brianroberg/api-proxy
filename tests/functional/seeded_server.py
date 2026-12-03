@@ -1,9 +1,10 @@
 """A seeded, throwaway api-proxy for the browser regression pass.
 
 Web confirmation on, a fake approval-page password, and one pending request per
-kind the approval page renders, all fictional. There are no Google credentials and
-no ntfy token: approving or rejecting a seeded request resolves it and sends
-nothing anywhere. Started by tests/functional/conftest.py through regression-kit's
+kind the approval page renders, all fictional. There are no Google credentials, and
+the server drops NTFY_TOKEN from its own environment before it starts, however it
+is started: approving or rejecting a seeded request resolves it and sends nothing
+anywhere (tests/test_seeded_server.py). Started by tests/functional/conftest.py through regression-kit's
 live_app fixture; never pointed at a real deployment.
 
     python -m tests.functional.seeded_server --port 8765 --dir /tmp/scratch
@@ -11,6 +12,7 @@ live_app fixture; never pointed at a real deployment.
 
 import argparse
 import asyncio
+import os
 from pathlib import Path
 
 import uvicorn
@@ -20,6 +22,7 @@ from api_proxy.approval.password import hash_password
 from api_proxy.config import Config, ConfirmationMode, set_config
 from api_proxy.confirmation import set_web_queue
 from api_proxy.main import app
+from api_proxy.notifications import NTFY_TOKEN_ENV
 from api_proxy.web_confirmation import get_web_queue
 
 FAKE_PASSWORD = "fake-approval-password-1"
@@ -50,6 +53,9 @@ SEED = [
 
 
 async def serve(port: int, scratch: Path) -> None:
+    # Started by hand from a shell that holds the real token, the seeded requests
+    # would otherwise go out as approval pushes (review of #29, C5).
+    os.environ.pop(NTFY_TOKEN_ENV, None)
     set_config(
         Config(
             host="127.0.0.1",
