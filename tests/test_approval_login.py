@@ -282,6 +282,59 @@ def test_five_wrong_passwords_block_the_next_attempt_for_15_minutes_even_a_right
     assert log_in(phone).status_code == 303
 
 
+# --- what the throttle does through the routes (review of #29, C2: each of these was a
+# mutant the suite let through) ----------------------------------------------------
+
+
+def test_the_block_lasts_until_the_fifth_failure_is_15_minutes_old_not_less(phone, clock):
+    for _ in range(5):
+        assert log_in(phone, password="fake-approval-password-2").status_code == 401
+    clock["t"] += 15 * 60 - 1
+    assert log_in(phone).status_code == 429
+    clock["t"] += 2
+    assert log_in(phone).status_code == 303
+
+
+def test_an_empty_password_is_a_wrong_password_at_the_login(phone):
+    response = log_in(phone, password="")
+    assert response.status_code == 401
+    assert "approval_session" not in response.headers.get("set-cookie", "")
+
+
+def test_wrong_passwords_from_one_address_dont_block_another(
+    mounted, api_keys_file, token_file, clock
+):
+    _config(api_keys_file, token_file)
+    guesser = TestClient(app, client=("172.18.0.5", 40000))
+    for _ in range(5):
+        assert log_in(guesser, password="fake-approval-password-2").status_code == 401
+    assert log_in(guesser).status_code == 429
+    phone = TestClient(app, client=("100.64.0.40", 50000))
+    assert log_in(phone).status_code == 303
+
+
+def test_a_login_already_made_keeps_working_while_its_address_is_blocked(
+    mounted, api_keys_file, token_file, clock
+):
+    _config(api_keys_file, token_file)
+    phone = TestClient(app, client=("100.64.0.40", 50000))
+    assert log_in(phone).status_code == 303
+    same_address = TestClient(app, client=("100.64.0.40", 50001))
+    for _ in range(5):
+        assert log_in(same_address, password="fake-approval-password-2").status_code == 401
+    assert log_in(same_address).status_code == 429
+    assert phone.get("/approval/api/queue").status_code == 200
+
+
+def test_a_right_password_clears_the_addresss_count(phone, clock):
+    for _ in range(4):
+        assert log_in(phone, password="fake-approval-password-2").status_code == 401
+    assert log_in(phone).status_code == 303
+    for _ in range(4):
+        assert log_in(phone, password="fake-approval-password-2").status_code == 401
+    assert log_in(phone).status_code == 303
+
+
 def test_a_login_body_over_4_kb_is_refused_without_checking_it(phone):
     with patch("api_proxy.approval.handlers.verify_password") as verify:
         response = phone.post(
