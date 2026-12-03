@@ -406,7 +406,7 @@ def label_operation_type(add_ids: list[str] | None, remove_ids: list[str] | None
     """
 
     def touches(ids: list[str] | None) -> bool:
-        return any(label.strip().upper() in TRASH_LIKE_LABELS for label in ids or [])
+        return any(label.upper() in TRASH_LIKE_LABELS for label in ids or [])
 
     if touches(add_ids):
         return "trash"
@@ -426,6 +426,12 @@ async def modify_message(
     user_id = validate_user_id(user_id)
     message_id = validate_resource_id(message_id, "message")
     path = f"/gmail/v1/users/{user_id}/messages/{message_id}/modify"
+    # Label IDs have the form path IDs have (TRASH, CATEGORY_SOCIAL, Label_12), and
+    # anything else is refused: whether Gmail would read a near-miss such as TRASH with
+    # a zero-width space as TRASH is undocumented, and the gate below must not depend
+    # on it (review of #29, B2).
+    for label in (body.addLabelIds or []) + (body.removeLabelIds or []):
+        validate_resource_id(label, "label")
 
     # Only fetch display metadata when confirmation will actually be shown
     add_names = body.addLabelIds

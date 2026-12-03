@@ -339,6 +339,10 @@ case). Adding either is trashing by another name, so it waits for the operator a
 `.../trash` does; removing either waits as `.../untrash` does. `--confirm-all`
 prompts for every label change and `--no-confirm` for none.
 
+Each label ID must have the form Gmail's IDs have (letters, digits, `_` and `-`:
+`TRASH`, `CATEGORY_SOCIAL`, `Label_12`); any other is refused with 400 before
+anything is asked or sent.
+
 **Request Body:**
 ```json
 {

@@ -130,3 +130,42 @@ def test_a_trash_label_follows_the_mode_like_the_trash_route_and_is_not_prompted
 
     assert response.status_code == 200
     assert calls == []
+
+
+# Review of #29, B2: the check read only exact TRASH or SPAM after strip and upper, and
+# forwarded anything else ungated. Whether Gmail reads a near-miss as TRASH is not
+# documented, so a body label ID must have the form path IDs have, or it is refused.
+@pytest.mark.parametrize(
+    "label",
+    [
+        "TRASH\u0000",
+        "\u200bTRASH",
+        "TRASH\u200b",
+        "\ufeffTRASH",
+        "TR\u00adASH",
+        "\uff34\uff32\uff21\uff33\uff28",
+        "^t",
+        " TRASH ",
+        "",
+    ],
+    ids=[
+        "nul",
+        "zwsp before",
+        "zwsp after",
+        "bom",
+        "soft hyphen",
+        "fullwidth",
+        "^t",
+        "spaces",
+        "empty",
+    ],
+)
+@pytest.mark.parametrize("field", ["addLabelIds", "removeLabelIds"])
+def test_a_label_id_not_of_the_id_form_is_refused_before_gmail(
+    client, auth_headers, config_confirm_modify, httpx_mock, recorded_confirm, label, field
+):
+    calls, _ = recorded_confirm
+    response = client.post(MODIFY, json={field: ["STARRED", label]}, headers=auth_headers)
+    assert response.status_code == 400
+    assert calls == []
+    assert httpx_mock.get_requests() == []
