@@ -254,7 +254,10 @@ def test_the_deep_link_to_a_request_survives_the_login_and_nothing_else_does(
     assert response.headers["location"] == location
 
 
-@pytest.mark.parametrize("next_id, kept", [(REQUEST_ID, True), ('"><script>x</script>', False)])
+@pytest.mark.parametrize(
+    "next_id, kept",
+    [(REQUEST_ID, True), ('"><script>x</script>', False), ('abc"><script>x</script>', False)],
+)
 def test_a_wrong_password_keeps_the_deep_link_in_the_form(phone, next_id, kept):
     # Review of #29, C8.
     response = log_in(phone, password="fake-approval-password-2", next=next_id)
@@ -628,3 +631,57 @@ def test_no_session_token_reaches_the_log(phone, caplog):
     assert token
     assert phone.get("/approval/api/queue").status_code == 200
     assert token not in caplog.text
+
+
+# --- mutants of the round-1 fixes the suite let through (review of #29, round 2, U4) ----
+
+
+async def test_the_event_route_stream_ends_when_its_login_ends(clock):
+    from starlette.requests import Request
+
+    from api_proxy.approval.handlers import event_stream
+
+    token = login.get_sessions().create("127.0.0.1")
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/approval/api/events",
+            "query_string": b"",
+            "headers": [(b"cookie", f"{login.SESSION_COOKIE}={token}".encode())],
+            "client": ("127.0.0.1", 50000),
+        }
+    )
+    reset_web_queue()
+    response = await event_stream(request)
+    stream = response.body_iterator
+    try:
+        await asyncio.wait_for(stream.__anext__(), 5)  # connected
+        clock["t"] += login.SESSION_LIFETIME_SECONDS
+        added = asyncio.create_task(
+            get_web_queue().add_request(method="DELETE", path="/x/events/1")
+        )
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(stream.__anext__(), 5)
+    finally:
+        await stream.aclose()
+        added.cancel()
+
+
+def test_a_login_posted_from_another_port_on_the_same_host_counts_as_another_sites(phone, clock):
+    for _ in range(5):
+        assert post_login(phone, "wrong", {"Origin": "http://testserver:8081"}).status_code == 401
+    assert post_login(phone, headers={"Origin": "http://testserver"}).status_code == 303
+
+
+def test_a_refused_and_a_failed_login_each_log_the_address(phone, clock, caplog):
+    caplog.set_level(logging.INFO)
+    for _ in range(5):
+        log_in(phone, password="fake-approval-password-2")
+    log_in(phone)
+    failed = [r.getMessage() for r in caplog.records if "login failed" in r.getMessage()]
+    refused = [
+        r.getMessage() for r in caplog.records if "too many wrong passwords" in r.getMessage()
+    ]
+    assert failed and all(m.endswith("from testclient") for m in failed)
+    assert refused and refused[0].endswith("from testclient")

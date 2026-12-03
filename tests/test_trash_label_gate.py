@@ -221,3 +221,23 @@ async def test_a_trash_label_waits_in_the_real_queue_and_gmail_gets_exactly_what
     assert response.status_code == 200
     (sent,) = httpx_mock.get_requests(method="POST")
     assert json.loads(sent.content) == body
+
+
+def test_a_label_id_not_of_the_id_form_is_refused_before_anything_is_asked_under_confirm_all(
+    client, auth_headers, api_keys_file, token_file, httpx_mock, recorded_confirm
+):
+    # Review of #29, round 2, U4: the default mode never asks for a near-miss label, so
+    # only --confirm-all shows that the refusal comes before the question.
+    set_config(
+        Config(
+            api_keys_file=api_keys_file,
+            token_file=token_file,
+            confirmation_mode=ConfirmationMode.ALL,
+            confirmation_timeout=1.0,
+        )
+    )
+    calls, _ = recorded_confirm
+    response = client.post(MODIFY, json={"addLabelIds": ["TRASH\u200b"]}, headers=auth_headers)
+    assert response.status_code == 400
+    assert calls == []
+    assert httpx_mock.get_requests() == []
