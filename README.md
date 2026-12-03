@@ -974,9 +974,10 @@ restarts: a restart ends every login, which is also how to log every device out
 `/approval`, and marked `Secure` when `--external-base-url` starts with `https://`.
 Over plain http a browser drops a `Secure` cookie, so it is not marked there.
 
-A login works only from the address it was made from. A browser sends the cookie to
-every port on the page's hostname, so another listener there could receive it; from
-anywhere else it is refused. Serving the page on a hostname where nothing else
+A login works only from the address the proxy saw it made from. A browser sends the
+cookie to every port on the page's hostname, so another listener there could receive
+it; from another address the proxy refuses it. Where the proxy sees every caller at
+one address (behind a reverse proxy, say), this tells no one apart. Serving the page on a hostname where nothing else
 listens keeps the cookie from other listeners at all. If the address the proxy sees
 for your phone changes (another network, say), log in again.
 
