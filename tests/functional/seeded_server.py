@@ -49,6 +49,15 @@ SEED = [
         "message_sender": "Casey Clark <casey.clark@example.com>",
         "message_subject": "Fictional receipt",
     },
+    {
+        # Read by the trash-row test only, so no other test's approve or reject can
+        # remove it first, whatever order the tests run in.
+        "method": "POST",
+        "path": "/gmail/v1/users/me/messages/msg900004/modify",
+        "labels_to_add": ["TRASH"],
+        "message_sender": "Drew Diaz <drew.diaz@example.com>",
+        "message_subject": "Fictional invoice",
+    },
 ]
 
 

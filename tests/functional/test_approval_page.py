@@ -65,7 +65,7 @@ def test_a_trash_label_card_says_so_in_a_row_of_its_own(live_app, page):
     # Review of #29, B1: TRASH was one item in the green "Add labels" row.
     page.goto(live_app.url("/approval/"))
     log_in(page)
-    card = page.locator("[data-request-id]", has_text="Fictional receipt")
+    card = page.locator("[data-request-id]", has_text="Fictional invoice")
     expect(card.locator(".labels-trash")).to_have_text(re.compile("Adds TRASH"))
 
 
