@@ -8,6 +8,7 @@ import asyncio
 import html
 import logging
 import re
+from collections.abc import AsyncIterator
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -289,12 +290,24 @@ async def reject_request(request_id: str):
     return ActionResponse(success=True, message="Request rejected")
 
 
+async def while_logged_in(events: AsyncIterator[str], token: str | None, peer: str):
+    """
+    Pass the stream's events on while its login lasts. require_login checks only at
+    connect, and the stream stays open, so each event checks again: once the login has
+    expired, or been dropped by newer ones, nothing more is sent.
+    """
+    async for event in events:
+        if not get_sessions().valid(token, peer):
+            return
+        yield event
+
+
 @router.get("/api/events", dependencies=[Depends(require_login)])
-async def event_stream():
-    """SSE stream of queue changes."""
+async def event_stream(request: Request):
+    """SSE stream of queue changes, for as long as the login lasts."""
     queue = get_web_queue()
     return StreamingResponse(
-        queue.stream_events(),
+        while_logged_in(queue.stream_events(), request.cookies.get(SESSION_COOKIE), _peer(request)),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

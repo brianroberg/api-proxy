@@ -429,3 +429,26 @@ async def test_concurrent_wrong_passwords_are_throttled_before_any_is_checked(ph
 
     assert len(checked) == 5
     assert sorted(r.status_code for r in responses) == [401] * 5 + [429] * 5
+
+
+# --- the event stream (review of #29, the first verifier's nit) -----------------------
+
+
+def test_an_open_event_stream_stops_when_its_login_ends(clock):
+    # The stream's login was checked only at connect, so an open stream kept sending the
+    # queue after the login expired or was dropped by newer ones.
+    from api_proxy.approval.handlers import while_logged_in
+
+    sessions = login.get_sessions()
+    token = sessions.create("100.64.0.40")
+
+    async def events():
+        for n in range(3):
+            if n == 1:
+                clock["t"] += login.SESSION_LIFETIME_SECONDS  # the login expires mid-stream
+            yield f"data: {n}\n\n"
+
+    async def collect():
+        return [e async for e in while_logged_in(events(), token, "100.64.0.40")]
+
+    assert asyncio.run(collect()) == ["data: 0\n\n"]

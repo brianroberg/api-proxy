@@ -510,9 +510,26 @@ class TestDashboardStreamAfterConnect:
     async def test_events_endpoint_serves_the_queue_stream_as_event_stream(
         self, config_web_confirm
     ):
+        from starlette.requests import Request
+
+        from api_proxy.approval import login
         from api_proxy.approval.handlers import event_stream
 
-        response = await event_stream()
+        # The stream runs while its login lasts (review of #29), so it is opened by a
+        # logged-in request.
+        token = login.get_sessions().create("127.0.0.1")
+        cookie = f"{login.SESSION_COOKIE}={token}".encode()
+        request = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/approval/api/events",
+                "query_string": b"",
+                "headers": [(b"cookie", cookie)],
+                "client": ("127.0.0.1", 50000),
+            }
+        )
+        response = await event_stream(request)
         try:
             assert response.media_type == "text/event-stream"
             first = await asyncio.wait_for(response.body_iterator.__anext__(), 5)
