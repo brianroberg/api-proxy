@@ -960,9 +960,11 @@ curl -s -o /dev/null -w '%{http_code}\n' http://<proxy>:8000/approval/api/queue
 names `APPROVAL_PASSWORD_HASH`). `404` means the proxy runs without `--web-confirm`.
 `000` means no connection. `200` means the page is open: stop and revert.
 
-**Undoing it.** Revert the change and redeploy the previous image. There is nothing
-to migrate, and the `APPROVAL_PASSWORD_HASH` line can stay, since code without the
-login ignores it.
+**Undoing it.** The login came in with the gate on TRASH and SPAM label changes
+(see Modify Message Labels). Going back to a build without them reopens the approval
+page to any caller that can reach the proxy, which can then approve its own gated
+requests, and lets a label change trash mail with no prompt. There is nothing to
+migrate, and the `APPROVAL_PASSWORD_HASH` line can stay, since such a build ignores it.
 
 **Logging in.** Open the page, or tap the "Review" button of an ntfy push, and
 enter the password. After a login from a push the page opens at the request the
