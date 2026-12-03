@@ -235,6 +235,15 @@ def test_the_deep_link_to_a_request_survives_the_login_and_nothing_else_does(
     assert response.headers["location"] == location
 
 
+@pytest.mark.parametrize("next_id, kept", [(REQUEST_ID, True), ('"><script>x</script>', False)])
+def test_a_wrong_password_keeps_the_deep_link_in_the_form(phone, next_id, kept):
+    # Review of #29, C8.
+    response = log_in(phone, password="fake-approval-password-2", next=next_id)
+    assert response.status_code == 401
+    assert (f'name="next" value="{REQUEST_ID}"' in response.text) is kept
+    assert "<script>x</script>" not in response.text
+
+
 @pytest.mark.parametrize(
     "external,secure",
     [("https://proxy.example.com", True), ("http://proxy.example.com:8000", False), (None, False)],

@@ -41,6 +41,17 @@ def test_a_push_deep_link_shows_the_login_then_highlights_the_linked_request(liv
     expect(page.locator(f'[data-request-id="{target}"]')).to_have_class(re.compile("deep-linked"))
 
 
+def test_the_deep_link_survives_a_wrong_password(live_app, page):
+    # Review of #29, C8: the form after a wrong password is served at /approval/login,
+    # with no fragment, so the linked request was lost.
+    target = pending(live_app)["Fictional planning meeting"]
+    page.goto(live_app.url(f"/approval/#{target}"))
+    log_in(page, "fake-approval-password-2")
+    expect(page.get_by_text("Wrong password.")).to_be_visible()
+    log_in(page)
+    expect(page).to_have_url(live_app.url(f"/approval/#{target}"))
+
+
 def test_a_wrong_password_keeps_the_login_form_with_a_message(live_app, page):
     page.goto(live_app.url("/approval/"))
 

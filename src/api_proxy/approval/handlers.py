@@ -114,9 +114,15 @@ async def require_page_header(request: Request) -> None:
         )
 
 
-def _login_page(message: str = "", status_code: int = 401) -> HTMLResponse:
+def _login_page(message: str = "", status_code: int = 401, next_id: str = "") -> HTMLResponse:
     page = (STATIC_DIR / "login.html").read_text()
     notice = f'<p class="notice">{html.escape(message)}</p>' if message else ""
+    if _REQUEST_ID.fullmatch(next_id):
+        # The form shown again after a wrong password is at /approval/login, with no
+        # fragment for its script to read, so the deep link rides in the form itself.
+        page = page.replace(
+            'id="next" name="next" value=""', f'id="next" name="next" value="{next_id}"'
+        )
     return HTMLResponse(
         page.replace("<!--NOTICE-->", notice), status_code=status_code, headers=PAGE_HEADERS
     )
@@ -223,7 +229,7 @@ async def log_in(request: Request):
     if not await asyncio.to_thread(verify_password, password, encoded):
         # Already counted by attempt().
         logger.warning(f"Approval page login failed (wrong password) from {peer}")
-        return _login_page("Wrong password.")
+        return _login_page("Wrong password.", next_id=next_id)
 
     throttle.succeeded(peer)
     logger.info(f"Approval page login succeeded from {peer}")

@@ -64,8 +64,12 @@
     </main>
     <script>
         // Keep the ntfy deep link (/approval/#<request id>) through the login.
-        document.getElementById('next').value =
-            decodeURIComponent(window.location.hash.slice(1));
+        // After a wrong password the page is /approval/login with no fragment, and the
+        // server has put the request id in the form instead: keep it.
+        if (window.location.hash) {
+            document.getElementById('next').value =
+                decodeURIComponent(window.location.hash.slice(1));
+        }
     </script>
 </body>
 </html>
