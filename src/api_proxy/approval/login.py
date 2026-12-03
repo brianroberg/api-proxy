@@ -10,8 +10,8 @@ nothing here: the key is not a login.
 Wrong passwords are throttled per connecting address: while MAX_FAILURES of its
 attempts within the last FAILURE_WINDOW failed, that address's logins are refused,
 so a caller that keeps failing keeps it blocked. A login already made keeps working
-while its address is throttled. A login posted by another site's page is refused
-before it is counted (handlers.py).
+while its address is throttled. Logins posted by another site's page count in a
+bucket of their own (handlers.py, _throttle_key).
 """
 
 import secrets

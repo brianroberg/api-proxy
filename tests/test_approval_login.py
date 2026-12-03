@@ -373,46 +373,97 @@ def test_an_oversized_login_body_is_logged_with_its_address(phone, caplog):
     assert "Approval page login refused (body over 4096 bytes) from testclient" in caplog.text
 
 
-def test_a_login_from_another_sites_page_is_refused_and_not_counted(phone, clock, caplog):
-    # Review of #29, A2: a page on another site could spend the five attempts with
-    # no-cors POSTs from Brian's own browser, locking his address out. A browser names
-    # the posting page's origin; the login takes only the approval page's own.
+# Review of #29: A2 (round 1) and S1-S3/T1/T2/U1-U3/U5 (round 2). Attempts posted by
+# another site's page are counted apart from the page's own, so such a page can block only
+# attempts like its own; the Origin never refuses a login, since a proxy that rewrites Host,
+# a no-referrer policy or a page opened under another name would make Brian's own form look
+# foreign.
+
+FOREIGN = {"Origin": "https://elsewhere.example"}
+
+
+def post_login(client, password=FAKE_PASSWORD, headers=None, **fields):
+    return client.post(
+        "/approval/login",
+        data={"password": password, **fields},
+        headers=headers or {},
+        follow_redirects=False,
+    )
+
+
+def test_another_sites_attempts_dont_count_against_the_pages_own_logins(phone, clock, caplog):
     caplog.set_level(logging.INFO)
     for _ in range(5):
-        response = phone.post(
-            "/approval/login",
-            data={"password": "wrong"},
-            headers={"Origin": "https://elsewhere.example"},
-            follow_redirects=False,
-        )
-        assert response.status_code == 403
-    assert "Approval page login refused (from another site's page" in caplog.text
-    assert log_in(phone).status_code == 303
+        assert post_login(phone, "wrong", FOREIGN).status_code == 401
+    assert "posted by another site's page" in caplog.text
+    assert post_login(phone, "wrong", FOREIGN).status_code == 429  # its own bucket is full
+    assert post_login(phone).status_code == 303  # the page's own login is untouched
+    assert post_login(phone, headers={"Origin": "http://testserver"}).status_code == 303
 
 
-@pytest.mark.parametrize("origin", ["http://testserver", "https://approvals.example:8443"])
-def test_a_login_from_the_pages_own_origin_or_the_external_url_is_accepted(
-    mounted, api_keys_file, token_file, origin
+@pytest.mark.parametrize(
+    "origin",
+    ["null", "http://[", "http://[zz]", "not a url", ""],
+    ids=["null", "bracket", "bad host", "text", "empty"],
+)
+def test_a_login_with_an_odd_origin_still_logs_in_and_never_500s(phone, origin):
+    assert post_login(phone, "wrong", {"Origin": origin}).status_code == 401
+    assert post_login(phone, headers={"Origin": origin}).status_code == 303
+
+
+@pytest.mark.parametrize(
+    "external, origin",
+    [
+        ("https://approvals.example", "https://approvals.example"),
+        ("https://approvals.example:443", "https://approvals.example"),
+        ("https://approvals.example", "https://approvals.example:443"),
+        ("http://approvals.example:80", "http://approvals.example"),
+    ],
+    ids=["same", "explicit :443 in the url", "explicit :443 in the origin", "explicit :80"],
+)
+def test_the_external_urls_origin_is_the_pages_own_behind_a_proxy_that_rewrites_host(
+    mounted, api_keys_file, token_file, clock, external, origin
 ):
-    _config(api_keys_file, token_file, external_base_url="https://approvals.example:8443")
+    _config(api_keys_file, token_file, external_base_url=external)
     client = TestClient(app)
-    response = client.post(
-        "/approval/login",
-        data={"password": FAKE_PASSWORD},
-        headers={"Origin": origin},
-        follow_redirects=False,
-    )
-    assert response.status_code == 303
+    upstream = {"Host": "upstream:8000"}
+    for _ in range(5):
+        assert post_login(client, "wrong", {**upstream, **FOREIGN}).status_code == 401
+    assert post_login(client, headers={**upstream, "Origin": origin}).status_code == 303
 
 
-def test_a_login_with_a_null_origin_is_refused(phone):
-    response = phone.post(
-        "/approval/login",
-        data={"password": FAKE_PASSWORD},
-        headers={"Origin": "null"},
-        follow_redirects=False,
+def test_a_name_rebound_to_the_proxy_counts_as_another_site_when_the_url_is_set(
+    mounted, api_keys_file, token_file, clock
+):
+    # A DNS-rebinding page posts with Origin and Host both at its own name.
+    _config(api_keys_file, token_file, external_base_url="https://approvals.example")
+    client = TestClient(app)
+    rebound = {"Host": "rebound.example:8000", "Origin": "http://rebound.example:8000"}
+    for _ in range(5):
+        assert post_login(client, "wrong", rebound).status_code == 401
+    assert post_login(client, headers={"Origin": "https://approvals.example"}).status_code == 303
+
+
+def test_a_malformed_external_url_doesnt_break_the_login(mounted, api_keys_file, token_file):
+    _config(api_keys_file, token_file, external_base_url="http://[bad")
+    client = TestClient(app)
+    assert post_login(client, headers={"Origin": "http://testserver"}).status_code == 303
+
+
+def test_a_long_origin_is_cut_short_in_the_log(phone, caplog):
+    caplog.set_level(logging.INFO)
+    post_login(phone, "wrong", {"Origin": "https://" + "x" * 5000 + ".example"})
+    line = next(
+        r.getMessage() for r in caplog.records if "Approval page login failed" in r.getMessage()
     )
-    assert response.status_code == 403
+    assert len(line) < 400
+
+
+def test_the_login_page_asks_for_its_origin_to_be_sent_even_under_no_referrer():
+    # A proxy in front that adds Referrer-Policy: no-referrer makes a form send
+    # Origin: null; the page's own meta policy keeps its origin.
+    html = (Path(__file__).parent.parent / "src/api_proxy/approval/static/login.html").read_text()
+    assert '<meta name="referrer" content="same-origin">' in html
 
 
 # --- approve and reject come only from the page -----------------------------------

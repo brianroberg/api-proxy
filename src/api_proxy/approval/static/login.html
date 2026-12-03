@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <!-- Keep this page's origin on its login POST even if a proxy in front adds
+         Referrer-Policy: no-referrer, which would make it Origin: null. -->
+    <meta name="referrer" content="same-origin">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Approval Queue: log in</title>
     <style>

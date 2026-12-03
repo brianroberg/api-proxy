@@ -981,9 +981,15 @@ for your phone changes (another network, say), log in again.
 **Wrong passwords.** Logins from an address are refused (429) while five of its
 attempts in the last 15 minutes failed, so a caller that keeps failing from that
 address keeps it blocked; the log names the address on each refused or failed
-attempt. A login already made keeps working. A login posted by a page on another
-site (its `Origin` header names that site, or `null`) is refused with 403 and not
-counted, so a page open in your browser cannot use up your address's attempts.
+attempt. A login already made keeps working. Attempts posted by a page on another
+site are counted apart from the page's own: a browser names the posting page in the
+`Origin` header, and only the external base URL's origin (or, without one, the
+address the request was sent to) counts as the page's. So a page on another site,
+open in your browser, can use up only its own attempts, not the page's. The header
+never refuses a login, since a proxy in front can make the page's own form look
+foreign (by rewriting `Host`, or with a no-referrer policy); such a login is just
+counted with the other site's. A page reached under a name it rebinds to the
+proxy's address is counted apart as well when `--external-base-url` is set.
 
 **Approve and reject** also need the header `X-Approval-UI: 1`, which the page's
 own script sends. A request without it, such as one made by a form on another
@@ -1045,7 +1051,6 @@ to open after the login.
 - `303` to `/approval/` (or `/approval/#<next>`) with the session cookie: the password was right
 - `401` with the login form: wrong password
 - `429`: five failed attempts from this address within the last 15 minutes
-- `403`: posted by a page on another site (`Origin`); not counted
 - `413`: the body is over 4 KB
 - `400`: not the login form (more fields than it has)
 - `503`: no usable `APPROVAL_PASSWORD_HASH`

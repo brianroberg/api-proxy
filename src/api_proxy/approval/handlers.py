@@ -138,20 +138,59 @@ async def _read_limited(request: Request, limit: int) -> bytes | None:
     return body
 
 
-def _from_this_page(origin: str, request: Request) -> bool:
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin_of(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of an http(s) URL or Origin, default ports filled in; None
+    for anything else, including a value urlsplit can't parse."""
+    try:
+        parts = urlsplit(url.strip())
+        scheme, host, port = parts.scheme.lower(), (parts.hostname or "").lower(), parts.port
+    except ValueError:
+        return None
+    if scheme not in _DEFAULT_PORTS or not host:
+        return None
+    return scheme, host, port or _DEFAULT_PORTS[scheme]
+
+
+def _posted_by_the_page(request: Request) -> bool:
     """
-    Whether a browser's Origin header names the approval page itself: the host the
-    request was sent to, or the external base URL's. A form on the page sends its
-    own origin; a page on another site sends that site's, or "null".
+    Whether a login was posted by the approval page itself, as far as its Origin
+    shows: the external base URL's origin when that is set, else the host the request
+    was sent to. A client that sends no Origin (curl) counts as the page.
+
+    This only chooses which throttle bucket the attempt counts in (review of #29): a
+    proxy that rewrites Host, a no-referrer policy (Origin: null) or a page opened
+    under another name makes the page's own form look foreign, so it must never
+    refuse a login.
     """
-    parts = urlsplit(origin)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    posted = _origin_of(origin)
+    if posted is None:
         return False
-    allowed = {request.headers.get("host", "").lower()}
-    external = get_config().external_base_url
-    if external:
-        allowed.add(urlsplit(external).netloc.lower())
-    return parts.netloc.lower() in allowed
+    own = _origin_of(get_config().external_base_url or "")
+    if own is not None:
+        return posted == own
+    return f"{posted[1]}:{posted[2]}" == _host_and_port(request, posted[0])
+
+
+def _host_and_port(request: Request, scheme: str) -> str:
+    host = request.headers.get("host", "").lower()
+    name, _, port = host.rpartition(":") if host.rpartition(":")[2].isdigit() else (host, "", "")
+    return f"{name.strip('[]')}:{port or _DEFAULT_PORTS[scheme]}"
+
+
+def _throttle_key(request: Request, peer: str) -> tuple[str, str]:
+    """The throttle bucket, and how the log names it: one per address for the page's
+    own logins, and one per address for logins any other site's page posts."""
+    if _posted_by_the_page(request):
+        return peer, peer
+    origin = request.headers.get("origin", "")
+    shown = origin if len(origin) <= 80 else origin[:80] + "..."
+    return f"{peer} (another site)", f"{peer} (posted by another site's page, Origin {shown!r})"
 
 
 def _not_configured_page() -> HTMLResponse:
@@ -195,17 +234,12 @@ async def log_in(request: Request):
         return _not_configured_page()
 
     peer = _peer(request)
-    origin = request.headers.get("origin")
-    if origin is not None and not _from_this_page(origin, request):
-        # Not counted: otherwise a page on any site, open in the operator's browser,
-        # could spend his address's attempts and lock him out (review of #29, A2).
-        logger.warning(
-            f"Approval page login refused (from another site's page, {origin!r}) from {peer}"
-        )
-        return _login_page("Log in from the approval page itself.", status_code=403)
+    # Counted apart: a page on another site, open in the operator's browser, can then
+    # block only logins like its own, not the page's (review of #29, A2).
+    bucket, who = _throttle_key(request, peer)
     throttle = get_throttle()
-    if not throttle.attempt(peer):
-        logger.warning(f"Approval page login refused: too many wrong passwords from {peer}")
+    if not throttle.attempt(bucket):
+        logger.warning(f"Approval page login refused: too many wrong passwords from {who}")
         return _login_page(
             "Too many wrong passwords from this address in the last 15 minutes. Try again later.",
             status_code=429,
@@ -214,24 +248,24 @@ async def log_in(request: Request):
     body = await _read_limited(request, MAX_LOGIN_BODY_BYTES)
     if body is None:
         logger.warning(
-            f"Approval page login refused (body over {MAX_LOGIN_BODY_BYTES} bytes) from {peer}"
+            f"Approval page login refused (body over {MAX_LOGIN_BODY_BYTES} bytes) from {who}"
         )
         return _login_page("That request was too large.", status_code=413)
     try:
         fields = parse_qs(body.decode("utf-8", errors="replace"), max_num_fields=4)
     except ValueError:
         # More fields than the form has (parse_qs's max_num_fields): not a login form.
-        logger.warning(f"Approval page login refused (not a login form) from {peer}")
+        logger.warning(f"Approval page login refused (not a login form) from {who}")
         return _login_page("That request was not the login form.", status_code=400)
     password = fields.get("password", [""])[0]
     next_id = fields.get("next", [""])[0]
 
     if not await asyncio.to_thread(verify_password, password, encoded):
         # Already counted by attempt().
-        logger.warning(f"Approval page login failed (wrong password) from {peer}")
+        logger.warning(f"Approval page login failed (wrong password) from {who}")
         return _login_page("Wrong password.", next_id=next_id)
 
-    throttle.succeeded(peer)
+    throttle.succeeded(bucket)
     logger.info(f"Approval page login succeeded from {peer}")
     target = f"/approval/#{next_id}" if _REQUEST_ID.fullmatch(next_id) else "/approval/"
     response = RedirectResponse(target, status_code=303)
