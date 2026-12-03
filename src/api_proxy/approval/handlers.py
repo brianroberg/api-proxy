@@ -9,7 +9,7 @@ import html
 import logging
 import re
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
@@ -131,6 +131,22 @@ async def _read_limited(request: Request, limit: int) -> bytes | None:
     return body
 
 
+def _from_this_page(origin: str, request: Request) -> bool:
+    """
+    Whether a browser's Origin header names the approval page itself: the host the
+    request was sent to, or the external base URL's. A form on the page sends its
+    own origin; a page on another site sends that site's, or "null".
+    """
+    parts = urlsplit(origin)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return False
+    allowed = {request.headers.get("host", "").lower()}
+    external = get_config().external_base_url
+    if external:
+        allowed.add(urlsplit(external).netloc.lower())
+    return parts.netloc.lower() in allowed
+
+
 def _not_configured_page() -> HTMLResponse:
     return HTMLResponse(
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
@@ -172,13 +188,27 @@ async def log_in(request: Request):
         return _not_configured_page()
 
     peer = _peer(request)
+    origin = request.headers.get("origin")
+    if origin is not None and not _from_this_page(origin, request):
+        # Not counted: otherwise a page on any site, open in the operator's browser,
+        # could spend his address's attempts and lock him out (review of #29, A2).
+        logger.warning(
+            f"Approval page login refused (from another site's page, {origin!r}) from {peer}"
+        )
+        return _login_page("Log in from the approval page itself.", status_code=403)
     throttle = get_throttle()
     if not throttle.attempt(peer):
         logger.warning(f"Approval page login refused: too many wrong passwords from {peer}")
-        return _login_page("Too many wrong passwords. Try again in 15 minutes.", status_code=429)
+        return _login_page(
+            "Too many wrong passwords from this address in the last 15 minutes. Try again later.",
+            status_code=429,
+        )
 
     body = await _read_limited(request, MAX_LOGIN_BODY_BYTES)
     if body is None:
+        logger.warning(
+            f"Approval page login refused (body over {MAX_LOGIN_BODY_BYTES} bytes) from {peer}"
+        )
         return _login_page("That request was too large.", status_code=413)
     try:
         fields = parse_qs(body.decode("utf-8", errors="replace"), max_num_fields=4)

@@ -7,9 +7,11 @@ in this process's memory and in an HttpOnly, SameSite=Lax cookie scoped to
 A caller that holds an API key for the proxy's Gmail and Calendar routes gets
 nothing here: the key is not a login.
 
-Wrong passwords are throttled per connecting address: after MAX_FAILURES within
-FAILURE_WINDOW, that address's logins are refused until the window has passed.
-A login already made keeps working while its address is throttled.
+Wrong passwords are throttled per connecting address: while MAX_FAILURES of its
+attempts within the last FAILURE_WINDOW failed, that address's logins are refused,
+so a caller that keeps failing keeps it blocked. A login already made keeps working
+while its address is throttled. A login posted by another site's page is refused
+before it is counted (handlers.py).
 """
 
 import secrets

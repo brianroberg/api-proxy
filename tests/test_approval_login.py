@@ -268,6 +268,55 @@ def test_a_login_body_with_more_than_four_fields_is_a_400_not_a_500(phone, caplo
     assert "Approval page login refused (not a login form) from testclient" in caplog.text
 
 
+def test_an_oversized_login_body_is_logged_with_its_address(phone, caplog):
+    # Review of #29, A2: a counted attempt that logged no line naming the address.
+    caplog.set_level(logging.INFO)
+    assert phone.post("/approval/login", content=b"password=" + b"x" * 5000).status_code == 413
+    assert "Approval page login refused (body over 4096 bytes) from testclient" in caplog.text
+
+
+def test_a_login_from_another_sites_page_is_refused_and_not_counted(phone, clock, caplog):
+    # Review of #29, A2: a page on another site could spend the five attempts with
+    # no-cors POSTs from Brian's own browser, locking his address out. A browser names
+    # the posting page's origin; the login takes only the approval page's own.
+    caplog.set_level(logging.INFO)
+    for _ in range(5):
+        response = phone.post(
+            "/approval/login",
+            data={"password": "wrong"},
+            headers={"Origin": "https://elsewhere.example"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 403
+    assert "Approval page login refused (from another site's page" in caplog.text
+    assert log_in(phone).status_code == 303
+
+
+@pytest.mark.parametrize("origin", ["http://testserver", "https://approvals.example:8443"])
+def test_a_login_from_the_pages_own_origin_or_the_external_url_is_accepted(
+    mounted, api_keys_file, token_file, origin
+):
+    _config(api_keys_file, token_file, external_base_url="https://approvals.example:8443")
+    client = TestClient(app)
+    response = client.post(
+        "/approval/login",
+        data={"password": FAKE_PASSWORD},
+        headers={"Origin": origin},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+
+def test_a_login_with_a_null_origin_is_refused(phone):
+    response = phone.post(
+        "/approval/login",
+        data={"password": FAKE_PASSWORD},
+        headers={"Origin": "null"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 403
+
+
 # --- approve and reject come only from the page -----------------------------------
 
 

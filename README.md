@@ -953,9 +953,12 @@ restarts: a restart ends every login, which is also how to log every device out
 `/approval`, and marked `Secure` when `--external-base-url` starts with `https://`.
 Over plain http a browser drops a `Secure` cookie, so it is not marked there.
 
-**Wrong passwords.** Five wrong passwords from one address within 15 minutes block
-further logins from that address (429) until the 15 minutes have passed. A login
-already made keeps working.
+**Wrong passwords.** Logins from an address are refused (429) while five of its
+attempts in the last 15 minutes failed, so a caller that keeps failing from that
+address keeps it blocked; the log names the address on each refused or failed
+attempt. A login already made keeps working. A login posted by a page on another
+site (its `Origin` header names that site, or `null`) is refused with 403 and not
+counted, so a page open in your browser cannot use up your address's attempts.
 
 **Approve and reject** also need the header `X-Approval-UI: 1`, which the page's
 own script sends. A request without it, such as one made by a form on another
@@ -1016,8 +1019,10 @@ to open after the login.
 **Responses:**
 - `303` to `/approval/` (or `/approval/#<next>`) with the session cookie: the password was right
 - `401` with the login form: wrong password
-- `429`: five wrong passwords from this address within 15 minutes
+- `429`: five failed attempts from this address within the last 15 minutes
+- `403`: posted by a page on another site (`Origin`); not counted
 - `413`: the body is over 4 KB
+- `400`: not the login form (more fields than it has)
 - `503`: no usable `APPROVAL_PASSWORD_HASH`
 
 ### List Pending Requests
