@@ -7,13 +7,23 @@ it as .../untrash does. Label changes skip the approval gate in the default
 with no prompt while the trash route itself waited for the operator.
 """
 
+import asyncio
 import json
 import re
 from unittest.mock import patch
 
+import httpx
 import pytest
 
-from api_proxy.confirmation import ConfirmationHandler, ConfirmationOutcome
+from api_proxy.config import Config, ConfirmationMode, set_config
+from api_proxy.confirmation import (
+    ConfirmationHandler,
+    ConfirmationOutcome,
+    reset_confirmation_handler,
+    set_web_queue,
+)
+from api_proxy.main import app
+from api_proxy.web_confirmation import WebConfirmationQueue
 
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 METADATA_URL = re.compile(r"https://gmail\.googleapis\.com/gmail/v1/users/me/messages/m1\?.*")
@@ -169,3 +179,45 @@ def test_a_label_id_not_of_the_id_form_is_refused_before_gmail(
     assert response.status_code == 400
     assert calls == []
     assert httpx_mock.get_requests() == []
+
+
+# Review of #29, B4: every test above patches ConfirmationHandler.confirm, so none sent
+# a trash label through the approval queue production runs (--web-confirm).
+async def test_a_trash_label_waits_in_the_real_queue_and_gmail_gets_exactly_what_was_approved(
+    api_keys_file, token_file, auth_headers, httpx_mock
+):
+    set_config(
+        Config(
+            api_keys_file=api_keys_file,
+            token_file=token_file,
+            confirmation_mode=ConfirmationMode.MODIFY,
+            confirmation_timeout=5.0,
+            web_confirmation=True,
+        )
+    )
+    queue = WebConfirmationQueue()
+    set_web_queue(queue)
+    _metadata(httpx_mock)
+    httpx_mock.add_response(method="POST", url=f"{GMAIL}/messages/m1/modify", json={"id": "m1"})
+    body = {"addLabelIds": ["TRASH"], "removeLabelIds": ["INBOX"]}
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            task = asyncio.create_task(client.post(MODIFY, json=body, headers=auth_headers))
+            pending = None
+            for _ in range(400):
+                waiting = queue.get_pending_sync()
+                if waiting:
+                    pending = waiting[0]
+                    break
+                await asyncio.sleep(0.005)
+            assert pending is not None, "the trash label never reached the approval queue"
+            assert pending["labels_to_add"] == ["TRASH"]
+            assert httpx_mock.get_requests(method="POST") == []  # nothing sent before approval
+            assert await queue.approve(pending["id"]) is True
+            response = await asyncio.wait_for(task, 5)
+    finally:
+        reset_confirmation_handler()
+    assert response.status_code == 200
+    (sent,) = httpx_mock.get_requests(method="POST")
+    assert json.loads(sent.content) == body
