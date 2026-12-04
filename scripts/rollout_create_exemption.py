@@ -3,9 +3,10 @@
 
 Run it on the host where the api-proxy container runs, from anywhere:
 
-    python3 scripts/rollout_create_exemption.py              # dry run: changes nothing
-    python3 scripts/rollout_create_exemption.py --apply --plan <code from the dry run>
-    python3 scripts/rollout_create_exemption.py --undo       # dry run of the way back
+    python3 scripts/rollout_create_exemption.py                  # shows the calendar ids in use
+    python3 scripts/rollout_create_exemption.py --calendars ID   # dry run: changes nothing
+    python3 scripts/rollout_create_exemption.py --calendars ID --apply --plan <code from the dry run>
+    python3 scripts/rollout_create_exemption.py --undo           # dry run of the way back
 
 What an apply does, in this order, stopping at the first thing that is off:
 
@@ -309,6 +310,42 @@ def log_location_problem(service_config: dict):
     )
 
 
+_CREATE_REQUEST = re.compile(r"POST /calendar/v3/calendars/(\S+)/events - \d{3}\b")
+
+
+def create_ids_in_log(log_text: str) -> dict:
+    """
+    {calendar id: count} for the event-create requests in the proxy's request
+    log (its lines read `POST /calendar/v3/calendars/<id>/events - <status>`).
+    These are the ids callers really send, which is what the setting has to
+    name: matching is exact, and `primary` and an account's address are
+    different ids for the same calendar.
+    """
+    counts = {}
+    for match in _CREATE_REQUEST.finditer(log_text):
+        counts[match.group(1)] = counts.get(match.group(1), 0) + 1
+    return counts
+
+
+def describe_ids_in_use(counts: dict, chosen: list) -> str:
+    """What the dry run says about the ids callers use and the ids chosen."""
+    if not counts:
+        return (
+            "No event creates in the current container's log, so this cannot show which "
+            "calendar ids callers send. The setting must name the id exactly as they send it."
+        )
+    seen = ", ".join(f"{name} ({count})" for name, count in sorted(counts.items()))
+    lines = [f"Calendar ids in the event creates in the current container's log: {seen}"]
+    unused = [name for name in chosen if name not in counts]
+    if unused:
+        lines.append(
+            f"WARNING: no create in that log used {', '.join(unused)}. Matching is exact "
+            "('primary' and the account's address are different ids), so creates sent under "
+            "another id would still wait for approval."
+        )
+    return "\n".join(lines)
+
+
 def names_calendars(startup_line: str, value: str) -> bool:
     """Whether the proxy's startup line ends with exactly this calendar list."""
     return startup_line.rstrip().endswith(": " + ", ".join(sorted(value.split(","))))
@@ -335,7 +372,13 @@ def run(args, cwd=None, check=True):
         raise Stop(f"`{args[0]}` is not installed or not on PATH.") from e
     if check and done.returncode != 0:
         shown = " ".join(str(a) for a in args)
-        raise Stop(f"`{shown}` failed (exit {done.returncode}):\n{done.stderr.strip()}")
+        hint = ""
+        if "permission denied" in done.stderr.lower():
+            hint = (
+                "\nIf the compose directory belongs to another user, run this as that user "
+                "or with sudo."
+            )
+        raise Stop(f"`{shown}` failed (exit {done.returncode}):\n{done.stderr.strip()}{hint}")
     return done.returncode, done.stdout, done.stderr
 
 
@@ -772,9 +815,12 @@ def back_up(path: Path, stamp: str) -> Path:
     return backup
 
 
-def apply_edits(plan: dict, stamp: str) -> list:
-    """Make the plan's file edits. Returns [(path, backup)] for putting them back."""
-    backups = []
+def apply_edits(plan: dict, stamp: str, backups: list) -> None:
+    """
+    Make the plan's file edits, adding (path, backup) to `backups` before each
+    file is touched, so the caller can put back whatever was done if a later
+    edit fails.
+    """
     for edit in plan["edits"]:
         path = Path(edit["file"])
         backups.append((path, back_up(path, stamp)))
@@ -788,7 +834,7 @@ def apply_edits(plan: dict, stamp: str) -> list:
         # Written in place so the file keeps its owner and mode.
         with open(path, "w") as handle:
             handle.write(new)
-    return backups
+        print(f"Edited {path} (copy of the old file: {backups[-1][1]})")
 
 
 def restore(backups: list) -> None:
@@ -854,10 +900,9 @@ def check_container(project: Project, plan: dict, since: str, wait: float) -> li
 def execute(project: Project, plan: dict, wait: float) -> None:
     stamp = _utc_now().strftime("%Y%m%dT%H%M%SZ")
     service = project.service
-    backups = apply_edits(plan, stamp)
-    for path, backup in backups:
-        print(f"Edited {path} (copy of the old file: {backup})")
+    backups = []
     try:
+        apply_edits(plan, stamp, backups)
         got = (project.resolved()["services"][service].get("environment") or {}).get(VAR)
         if plan["mode"] == "apply" and got != plan["value"]:
             raise Stop(
@@ -873,7 +918,7 @@ def execute(project: Project, plan: dict, wait: float) -> None:
             print(f"Checkout at {git['target'][:12]}.")
             print(f"Building the {service} image…")
             run(project.compose("build", service))
-    except Stop:
+    except (Stop, OSError):
         restore(backups)
         if backups:
             print("The edited files were put back. The running container was not touched.")
@@ -905,8 +950,8 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--calendars",
-        default="primary",
-        help="Comma-separated calendar ids whose event creates skip approval (default: primary)",
+        help="Comma-separated calendar ids whose event creates skip approval, written exactly "
+        "as callers send them. Run without it to see the ids in use.",
     )
     parser.add_argument(
         "--service", default="api-proxy", help="The compose service name (default: api-proxy)"
@@ -924,8 +969,22 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        value = validate_calendars(args.calendars)
+        value = validate_calendars(args.calendars) if args.calendars else ""
         project = find_project(args.service)
+        if not args.undo:
+            _, log_text, log_errors = run(
+                project.compose("logs", "--no-color", "--tail", "20000", args.service), check=False
+            )
+            print(
+                describe_ids_in_use(
+                    create_ids_in_log(log_text + log_errors), value.split(",") if value else []
+                )
+            )
+            if not value:
+                raise Stop(
+                    "Say which calendars with --calendars ID[,ID...], written exactly as callers "
+                    "send them (see the ids above). Nothing was changed."
+                )
         plan = build_plan(project, value, args.undo)
         code = plan_code(plan)
         print(describe(plan))
@@ -935,7 +994,7 @@ def main(argv=None) -> int:
             flags = "".join(
                 [
                     " --undo" if args.undo else "",
-                    f" --calendars {value}" if value != "primary" and not args.undo else "",
+                    f" --calendars {value}" if not args.undo else "",
                     f" --service {args.service}" if args.service != "api-proxy" else "",
                 ]
             )
@@ -955,6 +1014,14 @@ def main(argv=None) -> int:
         return 0
     except Stop as stop:
         print(f"\nSTOPPED: {stop}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(
+            f"\nSTOPPED: could not read or write {error.filename or 'a file'} "
+            f"({error.strerror or error}). If the compose directory belongs to another user, "
+            "run this as that user or with sudo.",
+            file=sys.stderr,
+        )
         return 1
 
 

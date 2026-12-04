@@ -941,8 +941,13 @@ without any exemption. Each create writes two lines joined by `create_id`:
 In the Docker image the log is `/app/logs/event-creates.jsonl`, beside the
 proxy log. Mount `/app/logs` from the host, or the record is lost whenever the
 container is recreated. `scripts/rollout_create_exemption.py` adds the setting
-on a Docker host and checks that mount first; run it with no arguments for a
-dry run.
+on a Docker host and checks that mount first. Run with no arguments it lists
+the calendar ids recent creates used; with `--calendars ID` it prints what it
+would change and changes nothing until given `--apply` and the plan code.
+
+Name the calendar exactly as callers send it. `primary` and the account's
+address reach the same calendar but are different ids here, so a list holding
+one does not exempt a request that uses the other.
 
 To find what an agent added without approval, read the `intent` lines whose
 `gate` is `exempt_create` and match each to its `result` line:

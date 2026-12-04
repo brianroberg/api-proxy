@@ -212,6 +212,20 @@ class TestResolvedConfigChecks:
         assert not rollout.names_calendars(line, "primary")
         assert not rollout.names_calendars(line, "primary,a@example.com,b@example.com")
 
+    def test_calendar_ids_are_read_from_the_proxys_request_log(self):
+        log = (
+            "api-proxy-1  | 2031-03-01 12:00:00,000 - api_proxy.main - INFO - POST /calendar/v3/calendars/owner@example.com/events - 200 (key: synthetic-agent)\n"
+            "api-proxy-1  | 2031-03-01 12:00:01,000 - api_proxy.main - INFO - POST /calendar/v3/calendars/owner@example.com/events - 403 (key: synthetic-agent)\n"
+            "api-proxy-1  | 2031-03-01 12:00:02,000 - api_proxy.main - INFO - POST /calendar/v3/calendars/primary/events - 200\n"
+            # Not creates: a read, an edit, an RSVP, a Gmail call.
+            "x - INFO - GET /calendar/v3/calendars/reader@example.com/events - 200\n"
+            "x - INFO - PUT /calendar/v3/calendars/editor@example.com/events/evt900001 - 200\n"
+            "x - INFO - POST /calendar/v3/calendars/rsvp@example.com/events/evt900001/respond - 200\n"
+            "x - INFO - POST /gmail/v1/users/me/drafts - 200\n"
+        )
+        assert rollout.create_ids_in_log(log) == {"owner@example.com": 2, "primary": 1}
+        assert rollout.create_ids_in_log("") == {}
+
     def test_the_plan_code_follows_the_plan(self):
         plan = {"edits": [{"file": "/x/.env", "line": "A=1"}], "steps": ["build"]}
         assert rollout.plan_code(plan) == rollout.plan_code(json.loads(json.dumps(plan)))
@@ -426,7 +440,9 @@ class Host:
         state.update(changes)
         self.state_file.write_text(json.dumps(state))
 
-    def run(self, *args):
+    def run(self, *args, calendars="primary"):
+        if calendars and "--calendars" not in args:
+            args = ("--calendars", calendars, *args)
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--wait", "0", *args],
             cwd=self.root,
@@ -506,6 +522,90 @@ class TestDryRun:
         assert host.plan_code() != host.plan_code("--calendars", "primary,owner@example.com")
 
 
+class TestChoosingTheCalendars:
+    """Matching is exact, and 'primary' and the account's address are different
+    ids: the setting has to name the id callers really send."""
+
+    REQUESTS = (
+        "INFO - POST /calendar/v3/calendars/owner@example.com/events - 200 (key: synthetic-agent)\n"
+        "INFO - POST /calendar/v3/calendars/owner@example.com/events - 200 (key: synthetic-agent)\n"
+    )
+
+    def test_without_calendars_it_shows_the_ids_in_use_and_stops(self, host):
+        host.set_state(logs=self.REQUESTS)
+        before = host.snapshot()
+
+        done = host.run(calendars=None)
+
+        assert done.returncode == 1
+        assert "owner@example.com (2)" in done.stdout
+        assert "--calendars" in done.stderr
+        assert host.snapshot() == before
+        assert host.container_touching_calls() == []
+
+    def test_a_calendar_no_recent_create_used_is_pointed_out(self, host):
+        host.set_state(logs=self.REQUESTS)
+
+        done = host.run()  # --calendars primary
+
+        assert done.returncode == 0, done.stderr
+        assert "owner@example.com (2)" in done.stdout
+        assert "WARNING" in done.stdout and "primary" in done.stdout
+        assert "would still wait for approval" in done.stdout
+
+    def test_a_calendar_that_is_in_use_draws_no_warning(self, host):
+        host.set_state(logs=self.REQUESTS)
+
+        done = host.run(calendars="owner@example.com")
+
+        assert done.returncode == 0, done.stderr
+        assert "WARNING" not in done.stdout
+        assert "--calendars owner@example.com --apply --plan " in done.stdout
+
+    def test_an_empty_log_says_so_without_warning(self, host):
+        done = host.run()
+        assert done.returncode == 0, done.stderr
+        assert "No event creates in the current container's log" in done.stdout
+        assert "WARNING" not in done.stdout
+
+    def test_undo_needs_no_calendars(self, host):
+        done = host.run("--undo", calendars=None)
+        assert done.returncode == 0, done.stderr
+
+
+class TestFilesItCannotReadOrWrite:
+    def test_an_unreadable_env_file_stops_the_dry_run_plainly(self, host):
+        (host.stack / ".env").chmod(0o000)
+        try:
+            done = host.run()
+        finally:
+            (host.stack / ".env").chmod(0o600)
+
+        assert done.returncode == 1
+        assert "STOPPED:" in done.stderr
+        assert "Traceback" not in done.stderr
+        assert "sudo" in done.stderr
+        assert host.container_touching_calls() == []
+
+    def test_a_compose_file_it_cannot_write_leaves_the_env_file_as_it_was(self, host):
+        host.write_compose(MAPPING_COMPOSE)
+        code = host.plan_code()
+        env_before = host.env_text()
+        compose = host.stack / "docker-compose.yml"
+        compose.chmod(0o400)
+        try:
+            done = host.run("--apply", "--plan", code)
+        finally:
+            compose.chmod(0o644)
+
+        assert done.returncode == 1
+        assert "STOPPED:" in done.stderr
+        assert "Traceback" not in done.stderr
+        assert host.env_text() == env_before
+        assert compose.read_text() == MAPPING_COMPOSE
+        assert host.container_touching_calls() == []
+
+
 class TestApply:
     def test_it_adds_the_line_updates_the_checkout_and_recreates_only_the_service(self, host):
         done = host.apply()
@@ -518,7 +618,7 @@ class TestApply:
         assert re.fullmatch(r"\.env\.bak-issue28-\d{8}T\d{6}Z", backups[0].name)
         assert backups[0].stat().st_mode & 0o777 == 0o600
         # The startup line is looked for in the log since just before the recreate.
-        (logs_call,) = [call for call in host.calls() if "logs" in call]
+        (logs_call,) = [call for call in host.calls() if "logs" in call and "--since" in call]
         since = logs_call[logs_call.index("--since") + 1]
         assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", since)
         assert _git(host.src, "rev-parse", "HEAD") == host.upstream_head
