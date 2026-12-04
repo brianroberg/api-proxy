@@ -45,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -978,6 +979,7 @@ def execute(project: Project, plan: dict, wait: float) -> None:
     stamp = _utc_now().strftime("%Y%m%dT%H%M%SZ")
     service = project.service
     backups = []
+    moved = None
     try:
         apply_edits(plan, stamp, backups)
         got = (project.resolved()["services"][service].get("environment") or {}).get(VAR)
@@ -992,20 +994,46 @@ def execute(project: Project, plan: dict, wait: float) -> None:
         if "fast-forward" in plan["steps"]:
             git = plan["git"]
             run(["git", "-C", git["top"], "merge", "--ff-only", "--quiet", git["target"]])
+            moved = git
             print(f"Checkout at {git['target'][:12]}.")
             print(f"Building the {service} image…")
             run(project.compose("build", service))
-    except (Stop, OSError):
+    except (Stop, OSError, KeyboardInterrupt, TypeError) as error:
         restore(backups)
         if backups:
             print("The edited files were put back. The running container was not touched.")
+        if moved:
+            print(
+                f"The checkout {moved['top']} stays at {moved['target'][:12]}: it was "
+                "fast-forwarded before this stopped, and an image may have been built from "
+                "it. Neither is in use until the service is next recreated."
+            )
+        if isinstance(error, KeyboardInterrupt):
+            raise Stop("Interrupted before the service was recreated.") from None
+        if isinstance(error, TypeError):
+            raise Stop(
+                "A file changed between working out the plan and editing it. Run the dry run again."
+            ) from None
         raise
     since = _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"Recreating {service}…")
     # --force-recreate: compose may see no change in an env-file-only edit
     # and leave the old container, with the old setting, running.
-    run(project.compose("up", "-d", "--no-deps", "--force-recreate", service))
-    problems = check_container(project, plan, since, wait)
+    state_unknown = (
+        "The files stay edited. The service may be running its old container, a new one or "
+        f"none: look with `docker compose ps {service}` in {project.directory}. Running this "
+        "script again shows where things stand; `--undo` takes the setting out again."
+    )
+    try:
+        code, _, err = run(
+            project.compose("up", "-d", "--no-deps", "--force-recreate", service), check=False
+        )
+        if code != 0:
+            last = (err.strip().splitlines() or ["no message"])[-1]
+            raise Stop(f"`docker compose up` failed (exit {code}: {last}).\n{state_unknown}")
+        problems = check_container(project, plan, since, wait)
+    except KeyboardInterrupt:
+        raise Stop(f"Interrupted while the service was being recreated.\n{state_unknown}") from None
     if problems:
         raise Stop(
             "The service was recreated but did not check out:\n  - "
@@ -1047,6 +1075,14 @@ def main(argv=None) -> int:
         help="Seconds to wait for the new container to check out (default: 60)",
     )
     args = parser.parse_args(argv)
+
+    def _interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    # A dropped SSH session or a kill is handled like Ctrl-C: the edits are put back.
+    for name in ("SIGHUP", "SIGTERM"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _interrupt)
     try:
         value = validate_calendars(args.calendars) if args.calendars else ""
         project = find_project(args.service)
@@ -1118,6 +1154,12 @@ def main(argv=None) -> int:
         return 0
     except Stop as stop:
         print(f"\nSTOPPED: {stop}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print(
+            "\nSTOPPED: Interrupted before any file was edited or any container touched.",
+            file=sys.stderr,
+        )
         return 1
     except OSError as error:
         print(
