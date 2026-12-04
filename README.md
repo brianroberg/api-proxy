@@ -934,7 +934,9 @@ without any exemption. Each create writes two lines joined by `create_id`:
 - **If the log cannot be written when a create arrives:** a create that
   skipped the gate through `APPROVAL_EXEMPT_CREATE_CALENDARS` is refused with
   `503` and nothing is sent to Google. Any other create goes ahead unrecorded
-  and the proxy logs an ERROR. If only the `result` line cannot be written,
+  and the proxy logs an ERROR. That includes a create on a calendar in
+  `APPROVAL_EXEMPT_CALENDARS`, which also skips the gate: only the create-only
+  exemption is tied to the record. If only the `result` line cannot be written,
   the caller still gets its answer and the ordinary log carries the event id.
 - Nothing rotates or trims the file; two short lines per create.
 
@@ -952,10 +954,11 @@ address reach the same calendar but are different ids here, so a list holding
 one does not exempt a request that uses the other.
 
 To find what an agent added without approval, read the `intent` lines whose
-`gate` is `exempt_create` and match each to its `result` line:
+`gate` is `exempt_create` or `exempt_calendar` and match each to its `result`
+line:
 
 ```bash
-grep '"gate": "exempt_create"' logs/event-creates.jsonl
+grep -E '"gate": "exempt_(create|calendar)"' logs/event-creates.jsonl
 grep '"phase": "result"' logs/event-creates.jsonl | grep -v '"outcome": "failed"'
 ```
 
