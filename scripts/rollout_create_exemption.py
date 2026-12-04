@@ -65,8 +65,9 @@ STARTUP_OFF = "the exemption is off"
 SIBLING_VARS = ("APPROVAL_EXEMPT_CALENDARS", "APPROVAL_PASSWORD_HASH", "NTFY_TOKEN")
 
 # One calendar id, as the proxy accepts them (calendar/handlers.py), minus '%'.
-_CALENDAR_ID = r"(?:primary|[a-zA-Z0-9._+#-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"
-_CALENDARS = re.compile(rf"^{_CALENDAR_ID}(?:,{_CALENDAR_ID})*$")
+# No `#`: in a request path it starts a fragment, so the proxy never sees such an id whole.
+_CALENDAR_ID = r"(?:primary|[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"
+_CALENDARS = re.compile(rf"^{_CALENDAR_ID}(?:,{_CALENDAR_ID})*\Z")
 
 
 class Stop(Exception):

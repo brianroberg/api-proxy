@@ -221,6 +221,14 @@ class TestResolvedConfigChecks:
         assert not rollout.names_calendars(line, "primary")
         assert not rollout.names_calendars(line, "primary,a@example.com,b@example.com")
 
+    def test_an_id_the_proxy_could_never_match_is_refused(self):
+        """A `#` in a request path starts a fragment, so the proxy never sees
+        such an id whole: the rollout would check out and exempt nothing."""
+        with pytest.raises(rollout.Stop):
+            rollout.validate_calendars("team#x@example.com")
+        with pytest.raises(rollout.Stop):
+            rollout.validate_calendars("primary\n")
+
     def test_a_calendar_given_twice_is_one_calendar(self):
         """The proxy keeps a set, so its startup line names each calendar once."""
         assert (
