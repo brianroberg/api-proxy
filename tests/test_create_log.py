@@ -160,6 +160,27 @@ class TestAppendRecord:
             create_log.append_record(tmp_path, {"n": 1})  # a directory
 
 
+class TestAppendRecordShortWrite:
+    def test_a_write_that_takes_only_part_of_the_line_is_an_error(self, tmp_path):
+        """A full disk can make write() take part of the data and report no
+        error. The caller must hear of it: an ungated create is refused on it."""
+        path = tmp_path / "event-creates.jsonl"
+        real_write = create_log.os.write
+
+        def half(fd, data):
+            return real_write(fd, data[: len(data) // 2])
+
+        with patch("api_proxy.calendar.create_log.os.write", side_effect=half):
+            with pytest.raises(OSError):
+                create_log.append_record(path, {"phase": "intent", "summary": "Synthetic"})
+
+    def test_the_line_is_flushed_before_append_returns(self, tmp_path):
+        path = tmp_path / "event-creates.jsonl"
+        with patch("api_proxy.calendar.create_log.os.fsync", wraps=create_log.os.fsync) as fsync:
+            create_log.append_record(path, {"phase": "intent"})
+        fsync.assert_called_once()
+
+
 class TestCreateRecord:
     def _begin(self, path):
         return create_log.CreateRecord.begin(
@@ -520,6 +541,45 @@ class TestWhenTheRecordCannotBeWritten:
         mock_handler.confirm.assert_not_awaited()
         assert any("create log" in r.getMessage() for r in caplog.records)
         assert not any("Synthetic planning block" in r.getMessage() for r in caplog.records)
+
+    def test_an_ungated_create_is_refused_when_only_part_of_the_line_fits(
+        self, client, auth_headers, api_keys_file, token_file, log_path, backend
+    ):
+        _config(api_keys_file, token_file, log_path)
+        mock_client, mock_handler = backend
+        real_write = create_log.os.write
+
+        def half(fd, data):
+            return real_write(fd, data[: len(data) // 2])
+
+        with patch("api_proxy.calendar.create_log.os.write", side_effect=half):
+            response = _create(client, auth_headers)
+
+        assert response.status_code == 503
+        mock_client.request.assert_not_awaited()
+        mock_handler.confirm.assert_not_awaited()
+
+    def test_the_intent_line_is_flushed_before_the_create_is_sent(
+        self, client, auth_headers, api_keys_file, token_file, log_path, backend
+    ):
+        _config(api_keys_file, token_file, log_path)
+        mock_client, _ = backend
+        order = []
+        real_fsync = create_log.os.fsync
+
+        def _fsync(fd):
+            order.append("fsync")
+            real_fsync(fd)
+
+        async def _request(*args, **kwargs):
+            order.append("sent")
+            return MagicMock(status_code=200, json=lambda: {"id": "evt900001"})
+
+        mock_client.request.side_effect = _request
+        with patch("api_proxy.calendar.create_log.os.fsync", side_effect=_fsync):
+            assert _create(client, auth_headers).status_code == 200
+
+        assert order == ["fsync", "sent", "fsync"]
 
     def test_a_create_the_operator_approved_still_goes_through(
         self, client, auth_headers, api_keys_file, token_file, tmp_path, backend, caplog

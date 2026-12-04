@@ -15,6 +15,7 @@ The record builders are pure; ``append_record`` and ``CreateRecord`` do the
 writing.
 """
 
+import errno
 import json
 import logging
 import os
@@ -120,14 +121,19 @@ def append_record(path: Path, record: dict) -> None:
     ``json.dumps`` escapes every control character and, with its default
     ``ensure_ascii``, every non-ASCII one, so a title cannot break out of its
     line. The line goes out in a single ``write`` on an ``O_APPEND``
-    descriptor, so lines from concurrent requests do not interleave. The file
-    is created readable by its owner only. Raises ``OSError`` if it cannot be
-    written.
+    descriptor. The file is created readable by its owner only. Raises
+    ``OSError`` if it cannot be written, or if only part of the line was taken
+    (the part that was written stays in the file).
     """
     line = (json.dumps(record) + "\n").encode("ascii")
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        os.write(fd, line)
+        written = os.write(fd, line)
+        if written != len(line):
+            # A filling disk can take part of the line and report no error.
+            raise OSError(
+                errno.ENOSPC, f"short write to the create log ({written} of {len(line)} bytes)"
+            )
         os.fsync(fd)
     finally:
         os.close(fd)
