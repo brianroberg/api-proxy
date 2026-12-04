@@ -737,12 +737,45 @@ def git_state(context: Path) -> dict:
     }
 
 
+def recreate_covers(project: Project, service_config: dict) -> dict:
+    """
+    What a recreate brings into force besides this script's own line.
+
+    `pending_settings`: the names of environment settings whose value in the
+    files differs from the running container's (names only: the values may be
+    secrets). `config_digest`: a hash of the service's whole resolved
+    configuration, the project name and the compose file list, so that the
+    plan code changes when any of it does between the dry run and the apply.
+    The digest is not reversible to the values and is never printed.
+    """
+    running = container_env(project.container)
+    resolved = service_config.get("environment") or {}
+    pending = sorted(
+        name
+        for name, value in resolved.items()
+        if name != VAR and (running.get(name) or "") != (value or "")
+    )
+    canonical = json.dumps(
+        {
+            "service": service_config,
+            "project": project.name,
+            "files": [str(file) for file in project.files],
+        },
+        sort_keys=True,
+    )
+    return {
+        "pending_settings": pending,
+        "config_digest": hashlib.sha256(canonical.encode()).hexdigest(),
+    }
+
+
 def build_plan(project: Project, value: str, undo: bool) -> dict:
     config = project.resolved()
     service_config = (config.get("services") or {}).get(project.service)
     if service_config is None:
         raise Stop(f"`docker compose config` shows no service named {project.service!r}.")
     running_value = container_env(project.container).get(VAR)
+    covers = recreate_covers(project, service_config)
 
     if undo:
         edits = []
@@ -757,6 +790,7 @@ def build_plan(project: Project, value: str, undo: bool) -> dict:
             "edits": edits,
             "git": None,
             "running_value": running_value,
+            **covers,
             "steps": ["recreate"] if (edits or running_value) else [],
         }
 
@@ -792,6 +826,7 @@ def build_plan(project: Project, value: str, undo: bool) -> dict:
             "target": mount.get("target"),
         },
         "running_value": running_value,
+        **covers,
         "steps": [] if done else ["fast-forward", "build", "recreate"],
     }
 
@@ -887,7 +922,21 @@ def describe(plan: dict) -> str:
             "now. They will carry the extra variable (which they do not use) the next time "
             "something recreates them."
         )
-    say("No other service is restarted, and no other file or setting is edited.")
+    pending = plan.get("pending_settings") or []
+    say(
+        "The recreate starts the service from its compose and env files as they are on disk "
+        "at that moment, not only with this script's line."
+    )
+    if pending:
+        say(
+            "It will also bring into force these settings, which differ between the files and "
+            f"the running container: {', '.join(pending)} (values not shown)."
+        )
+    say(
+        "Only the environment is compared with the running container: a pending change to "
+        "the service's ports, volumes or command would not be listed here."
+    )
+    say("This script edits no other file and names no other service in any command.")
     return "\n".join(out)
 
 

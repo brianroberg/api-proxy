@@ -589,6 +589,48 @@ class TestDryRun:
         assert host.plan_code() != host.plan_code("--calendars", "primary,owner@example.com")
 
 
+class TestWhatElseTheRecreateBringsIn:
+    """`up` recreates the service from the files as they are, not only with
+    this script's one line. The operator's yes has to cover that too."""
+
+    def test_a_setting_waiting_in_the_files_is_named_in_the_dry_run(self, host):
+        (host.stack / ".env").write_text("NTFY_TOKEN=synthetic-rotated-900001\n")
+
+        done = host.run()
+
+        assert done.returncode == 0, done.stderr
+        assert "differ between the files and the running container: NTFY_TOKEN" in done.stdout
+        # The name, never either value.
+        assert "synthetic-rotated-900001" not in done.stdout
+        assert SECRET not in done.stdout
+
+    def test_with_nothing_waiting_it_says_so(self, host):
+        done = host.run()
+        assert "differ between the files and the running container" not in done.stdout
+        assert "as they are on disk at that moment" in done.stdout
+
+    @pytest.mark.parametrize("change", ["env", "compose"])
+    def test_a_change_to_the_service_after_the_dry_run_refuses_the_apply(self, host, change):
+        code = host.plan_code()
+        if change == "env":
+            with open(host.stack / ".env", "a") as handle:
+                handle.write("NEW_SETTING=1\n")
+        else:
+            host.write_compose(
+                ENV_FILE_COMPOSE.replace(
+                    "    env_file: .env\n", "    env_file: .env\n    privileged: true\n"
+                )
+            )
+        before = host.snapshot()
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "something changed since the dry run" in done.stderr
+        assert host.snapshot() == before
+        assert host.container_touching_calls() == []
+
+
 class TestChoosingTheCalendars:
     """Matching is exact, and 'primary' and the account's address are different
     ids: the setting has to name the id callers really send."""
