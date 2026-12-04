@@ -34,6 +34,10 @@ no key, can now do that Brian hasn't approved:
 - **The approval page**: its login (session cookie, wrong-password throttle, password hash), the
   `X-Approval-UI` header on approve and reject, and every `/approval/*` route (invariant 5).
 - **API-key authentication** (`auth.py`; the keys file is reloaded on every request).
+- **Protected labels** (`PROTECTED_LABEL_IDS`, `gmail/protected_labels.py`). Other services
+  treat these labels as the operator's own mark, so look for any way a caller could get one
+  onto a message: a new route that takes label ids, a check moved after the approval gate, a
+  comparison a caller can dodge, an id the startup report lists but the check does not use.
 - **Errors** that leak a key, the token, the password or its hash, or mail content (invariant 4).
 - **Startup.** A missing or bad setting should shut the part it guards and leave the rest
   running.
