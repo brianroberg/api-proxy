@@ -449,6 +449,18 @@ def plan_code(plan: dict) -> str:
 # =============================================================================
 
 
+# Compose quotes the offending line of an env file in its errors, and such a
+# line can hold a secret; this script's output gets pasted into reports.
+COMPOSE_SAID = (
+    "What compose said is not repeated here, because it can quote a line of an env file. "
+    "To read it, run the same compose command in the compose directory yourself."
+)
+
+
+def is_compose(args) -> bool:
+    return [str(a) for a in args[:2]] == ["docker", "compose"]
+
+
 def run(args, cwd=None, check=True):
     """Run a command without a shell. Returns (exit status, stdout, stderr)."""
     try:
@@ -465,6 +477,8 @@ def run(args, cwd=None, check=True):
                 "\nIf the compose directory belongs to another user, run this as that user "
                 "or with sudo."
             )
+        if is_compose(args):
+            raise Stop(f"`{shown}` failed (exit {done.returncode}).\n{COMPOSE_SAID}{hint}")
         raise Stop(f"`{shown}` failed (exit {done.returncode}):\n{done.stderr.strip()}{hint}")
     return done.returncode, done.stdout, done.stderr
 
@@ -1073,12 +1087,13 @@ def execute(project: Project, plan: dict, wait: float) -> None:
         "script again shows where things stand; `--undo` takes the setting out again."
     )
     try:
-        code, _, err = run(
+        code, _, _ = run(
             project.compose("up", "-d", "--no-deps", "--force-recreate", service), check=False
         )
         if code != 0:
-            last = (err.strip().splitlines() or ["no message"])[-1]
-            raise Stop(f"`docker compose up` failed (exit {code}: {last}).\n{state_unknown}")
+            raise Stop(
+                f"`docker compose up` failed (exit {code}).\n{COMPOSE_SAID}\n{state_unknown}"
+            )
         problems = check_container(project, plan, since, wait)
     except KeyboardInterrupt:
         raise Stop(f"Interrupted while the service was being recreated.\n{state_unknown}") from None

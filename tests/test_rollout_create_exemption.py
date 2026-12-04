@@ -598,6 +598,30 @@ class TestDryRun:
         assert host.plan_code() != host.plan_code("--calendars", "primary,owner@example.com")
 
 
+class TestWhatComposeSaysIsNotRepeated:
+    def test_a_compose_error_that_quotes_an_env_value_is_not_relayed(self, host):
+        """Compose quotes the offending line of an env file in its error, and
+        that line can be a secret. The script's output is pasted into reports."""
+        (host.stack / ".env").write_text(f'NTFY_TOKEN="{SECRET}\n')
+
+        done = host.run()
+
+        assert done.returncode == 1
+        assert SECRET not in done.stdout + done.stderr
+        assert "failed (exit" in done.stderr
+        assert "not repeated here" in done.stderr
+
+    def test_a_failed_recreate_does_not_relay_what_compose_said(self, host):
+        code = host.plan_code()
+        host.set_state(up_exit=1)
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "synthetic: up failed" not in done.stdout + done.stderr
+        assert "not repeated here" in done.stderr
+
+
 class TestWhatElseTheRecreateBringsIn:
     """`up` recreates the service from the files as they are, not only with
     this script's one line. The operator's yes has to cover that too."""
