@@ -278,3 +278,24 @@ class TestNoRecordNoExemption:
         assert response.status_code == 403
         mock_handler.confirm.assert_awaited_once()
         mock_client.request.assert_not_awaited()
+
+
+class TestACalendarIdEndsWhereItEnds:
+    """`$` also matches before a final newline, so `id\\n` passed validation
+    and reached the approval prompt and the log with the newline in it."""
+
+    @pytest.mark.parametrize("calendar_id", ["team@example.com\n", "primary\n"])
+    def test_a_trailing_newline_is_not_a_calendar_id(self, calendar_id):
+        from fastapi import HTTPException
+
+        from api_proxy.calendar.handlers import validate_calendar_id
+
+        with pytest.raises(HTTPException) as refused:
+            validate_calendar_id(calendar_id)
+        assert refused.value.status_code == 400
+
+    @pytest.mark.parametrize("calendar_id", ["team@example.com", "primary"])
+    def test_an_ordinary_id_still_passes(self, calendar_id):
+        from api_proxy.calendar.handlers import validate_calendar_id
+
+        assert validate_calendar_id(calendar_id) == calendar_id

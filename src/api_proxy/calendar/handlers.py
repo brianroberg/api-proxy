@@ -56,7 +56,8 @@ def validate_calendar_id(calendar_id: str) -> str:
             detail={"error": "proxy_error", "message": "Invalid calendarId parameter"},
         )
     # Allow 'primary' or basic email format
-    if calendar_id != "primary" and not CALENDAR_ID_PATTERN.match(calendar_id):
+    # fullmatch: `$` alone also matches before a final newline.
+    if calendar_id != "primary" and not CALENDAR_ID_PATTERN.fullmatch(calendar_id):
         raise HTTPException(
             status_code=400,
             detail={"error": "proxy_error", "message": "Invalid calendarId format"},
