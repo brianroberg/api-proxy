@@ -310,20 +310,47 @@ def log_location_problem(service_config: dict):
     )
 
 
-_CREATE_REQUEST = re.compile(r"POST /calendar/v3/calendars/(\S+)/events - \d{3}\b")
+_LOG_LEVEL = re.compile(r"\b(DEBUG|INFO|WARNING|ERROR|CRITICAL) - (.*)$")
+_CREATE_REQUEST = re.compile(
+    rf"^POST /calendar/v3/calendars/({_CALENDAR_ID})/events - 2\d\d(?: \(key: [^()]*\))?$"
+)
+
+
+def log_message(line: str):
+    """
+    (level, message) of one line of the proxy's log, or (None, line).
+
+    The proxy's lines read `<time> - <logger> - <LEVEL> - <message>`. The level
+    is the first one on the line: what follows it is the message, and in a
+    request-log line the message holds the request's path, which is whatever
+    the caller sent. Reading the level first is what keeps text planted in a
+    path from passing for the proxy's own words.
+    """
+    match = _LOG_LEVEL.search(line)
+    if not match:
+        return None, line
+    return match.group(1), match.group(2).rstrip()
 
 
 def create_ids_in_log(log_text: str) -> dict:
     """
-    {calendar id: count} for the event-create requests in the proxy's request
-    log (its lines read `POST /calendar/v3/calendars/<id>/events - <status>`).
-    These are the ids callers really send, which is what the setting has to
-    name: matching is exact, and `primary` and an account's address are
-    different ids for the same calendar.
+    {calendar id: count} for the event creates that went through, from the
+    proxy's request log (`POST /calendar/v3/calendars/<id>/events - 2xx`).
+    These are ids callers really send, which is what the setting has to name:
+    matching is exact, and `primary` and an account's address are different
+    ids for the same calendar.
+
+    The proxy logs every request before it checks the caller's key, so only a
+    whole message of exactly that form, with a well-formed id and a 2xx
+    status, is counted. A keyed caller can still put ids on this list by
+    creating events; it shows what was sent, not what should be exempt.
     """
     counts = {}
-    for match in _CREATE_REQUEST.finditer(log_text):
-        counts[match.group(1)] = counts.get(match.group(1), 0) + 1
+    for line in log_text.splitlines():
+        level, message = log_message(line)
+        match = _CREATE_REQUEST.match(message) if level == "INFO" else None
+        if match:
+            counts[match.group(1)] = counts.get(match.group(1), 0) + 1
     return counts
 
 
@@ -868,8 +895,11 @@ def check_container(project: Project, plan: dict, since: str, wait: float) -> li
                 check=False,
             )
             logs += errors
-            active = [line for line in logs.splitlines() if STARTUP_ACTIVE in line]
-            if STARTUP_OFF in logs:
+            messages = [log_message(line) for line in logs.splitlines()]
+            active = [
+                m for level, m in messages if level == "INFO" and m.startswith(STARTUP_ACTIVE)
+            ]
+            if any(level == "ERROR" and STARTUP_OFF in m for level, m in messages):
                 problems.append(
                     "the proxy says the exemption is off (see the ERROR line in its log)"
                 )
@@ -972,14 +1002,20 @@ def main(argv=None) -> int:
         value = validate_calendars(args.calendars) if args.calendars else ""
         project = find_project(args.service)
         if not args.undo:
-            _, log_text, log_errors = run(
+            log_code, log_text, log_errors = run(
                 project.compose("logs", "--no-color", "--tail", "20000", args.service), check=False
             )
-            print(
-                describe_ids_in_use(
-                    create_ids_in_log(log_text + log_errors), value.split(",") if value else []
+            if log_code != 0:
+                print(
+                    "Could not read the container's log, so this cannot show which calendar "
+                    "ids callers send. The setting must name the id exactly as they send it."
                 )
-            )
+            else:
+                print(
+                    describe_ids_in_use(
+                        create_ids_in_log(log_text + log_errors), value.split(",") if value else []
+                    )
+                )
             if not value:
                 raise Stop(
                     "Say which calendars with --calendars ID[,ID...], written exactly as callers "

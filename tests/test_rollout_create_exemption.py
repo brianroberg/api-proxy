@@ -223,8 +223,33 @@ class TestResolvedConfigChecks:
             "x - INFO - POST /calendar/v3/calendars/rsvp@example.com/events/evt900001/respond - 200\n"
             "x - INFO - POST /gmail/v1/users/me/drafts - 200\n"
         )
-        assert rollout.create_ids_in_log(log) == {"owner@example.com": 2, "primary": 1}
+        # Only creates that went through (2xx) count: a refused request proves nothing.
+        assert rollout.create_ids_in_log(log) == {"owner@example.com": 1, "primary": 1}
         assert rollout.create_ids_in_log("") == {}
+
+    def test_text_a_caller_plants_in_the_request_log_is_not_read_as_an_id(self):
+        """The proxy logs every request's path before authentication, so anyone
+        who can reach it chooses what those lines say."""
+        esc = "\x1b]52;c;c3ludGhldGlj\x07"
+        log = (
+            # No key: 401. A 2xx-looking tail inside the path. Terminal escapes in the id.
+            "t - api_proxy.main - INFO - POST /calendar/v3/calendars/planted@example.com/events - 401\n"
+            "t - api_proxy.main - INFO - GET /x/POST /calendar/v3/calendars/planted@example.com/events - 200 - 404\n"
+            f"t - api_proxy.main - INFO - POST /calendar/v3/calendars/x{esc}@example.com/events - 200\n"
+            "t - api_proxy.main - INFO - POST /calendar/v3/calendars/not-an-id/events - 200\n"
+            "t - api_proxy.main - INFO - POST /calendar/v3/calendars/planted@example.com/events - 200 (key: k) - 401\n"
+            "t - api_proxy.main - WARNING - POST /calendar/v3/calendars/planted@example.com/events - 200\n"
+        )
+        assert rollout.create_ids_in_log(log) == {}
+
+    def test_a_log_line_is_split_into_its_level_and_message(self):
+        line = "api-proxy-1  | 2031-03-01 12:00:00,000 - api_proxy.main - INFO - GET /x - ERROR - y - 404"
+        assert rollout.log_message(line) == ("INFO", "GET /x - ERROR - y - 404")
+        assert rollout.log_message("ERROR - the exemption is off") == (
+            "ERROR",
+            "the exemption is off",
+        )
+        assert rollout.log_message("no level here") == (None, "no level here")
 
     def test_the_plan_code_follows_the_plan(self):
         plan = {"edits": [{"file": "/x/.env", "line": "A=1"}], "steps": ["build"]}
@@ -303,7 +328,9 @@ elif argv[:1] == ["compose"]:
             if c["Config"]["Labels"]["com.docker.compose.service"] == rest[-1]:
                 print(c["Id"])
     elif verb == "logs":
-        sys.stdout.write(state.get("logs", ""))
+        if state.get("logs_exit"):
+            sys.stderr.write("synthetic: cannot read logs\n"); sys.exit(state["logs_exit"])
+        sys.stdout.write(state.get("logs", "") + state.get("planted_log", ""))
     elif verb == "exec":
         sys.exit(state.get("log_file_exit", 0))
 else:
@@ -562,6 +589,13 @@ class TestChoosingTheCalendars:
         assert "WARNING" not in done.stdout
         assert "--calendars owner@example.com --apply --plan " in done.stdout
 
+    def test_a_log_that_cannot_be_read_is_not_reported_as_no_creates(self, host):
+        host.set_state(logs_exit=1)
+        done = host.run()
+        assert done.returncode == 0, done.stderr
+        assert "Could not read the container's log" in done.stdout
+        assert "No event creates" not in done.stdout
+
     def test_an_empty_log_says_so_without_warning(self, host):
         done = host.run()
         assert done.returncode == 0, done.stderr
@@ -811,6 +845,20 @@ class TestWhenAnApplyGoesWrong:
         assert "the exemption is off" in done.stderr
         assert "wait for approval as before" in done.stderr
         assert "Done:" not in done.stdout
+
+    def test_text_a_caller_planted_in_the_request_log_does_not_fail_the_check(self, host):
+        """A request for a path containing the error's words is logged at INFO
+        by the proxy; it is not the proxy saying the exemption is off."""
+        code = host.plan_code()
+        host.set_state(
+            planted_log="t - api_proxy.main - INFO - GET /calendar/v3/the exemption is off - 403\n"
+            "t - api_proxy.main - INFO - GET /Create-exempt calendars (event creates bypass the queue): x@example.com - 403\n"
+        )
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "Done:" in done.stdout
 
     def test_a_startup_line_naming_other_calendars_is_a_failure(self, host):
         code = host.plan_code()
