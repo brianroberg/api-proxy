@@ -289,6 +289,9 @@ def find_log_mount(service_config: dict, log_path: str = LOG_PATH):
         target = (volume.get("target") or "").rstrip("/")
         if not target or volume.get("type") not in ("bind", "volume"):
             continue
+        if not volume.get("source"):
+            # An anonymous volume: a recreate gives the service a fresh one.
+            continue
         if log_dir == target or log_dir.startswith(target + "/"):
             if best is None or len(target) > len(best["target"].rstrip("/")):
                 best = volume
@@ -301,11 +304,25 @@ def log_location_problem(service_config: dict):
     environment = service_config.get("environment") or {}
     if command is None:
         return None
-    words = command if isinstance(command, list) else str(command).split()
-    if LOG_FLAG in words or any(str(word).startswith(LOG_FLAG + "=") for word in words):
+    words = [str(w) for w in (command if isinstance(command, list) else str(command).split())]
+    named = None
+    for at, word in enumerate(words):
+        if word == LOG_FLAG and at + 1 < len(words):
+            named = words[at + 1]
+        elif word.startswith(LOG_FLAG + "="):
+            named = word.split("=", 1)[1]
+    if named is None:
+        # The flag wins over the variable when both are given.
+        named = environment.get(LOG_ENV) or None
+    if named == LOG_PATH:
         return None
-    if environment.get(LOG_ENV):
-        return None
+    if named is not None:
+        return (
+            f"the compose file's command puts the create log at {named}, not at the image's "
+            f"{LOG_PATH}. This script only checks the image's location (that it is on a "
+            "mount, and that the file appears there), so it cannot vouch for that one. "
+            f"Use {LOG_PATH}, or roll this out by hand."
+        )
     return (
         f"the compose file replaces the image's command, and its command has no {LOG_FLAG}, "
         f"so the proxy would start with no create log and the exemption would stay off. "
@@ -820,7 +837,7 @@ def build_plan(project: Project, value: str, undo: bool) -> dict:
     mount = find_log_mount(service_config)
     if mount is None:
         raise Stop(
-            f"Nothing is mounted at {os.path.dirname(LOG_PATH)} in the {project.service} service, so the create "
+            f"No host directory or named volume is mounted at {os.path.dirname(LOG_PATH)} in the {project.service} service, so the create "
             "log would be lost every time the container is recreated. Mount a host directory there first."
         )
     git = git_state(Path(build["context"]))

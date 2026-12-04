@@ -210,10 +210,35 @@ class TestResolvedConfigChecks:
         )
         assert (
             rollout.log_location_problem(
-                {"command": ["api-proxy"], "environment": {"EVENT_CREATE_LOG": "/app/logs/x"}}
+                {"command": ["api-proxy"], "environment": {"EVENT_CREATE_LOG": rollout.LOG_PATH}}
             )
             is None
         )
+
+    def test_a_create_log_somewhere_else_is_not_vouched_for(self):
+        """Every check and every line of output is about the image's path. A
+        command that moves the log would be reported at the wrong place."""
+        for config in (
+            {"command": ["api-proxy", "--event-create-log", "/data/creates.jsonl"]},
+            {"command": ["api-proxy", "--event-create-log=/data/creates.jsonl"]},
+            {"command": "api-proxy --event-create-log /data/creates.jsonl"},
+            {"command": ["api-proxy"], "environment": {"EVENT_CREATE_LOG": "/app/logs/x"}},
+        ):
+            problem = rollout.log_location_problem(config)
+            assert problem and "only checks" in problem, config
+        assert (
+            rollout.log_location_problem(
+                {"command": ["api-proxy", f"--event-create-log={rollout.LOG_PATH}"]}
+            )
+            is None
+        )
+
+    def test_an_anonymous_volume_does_not_keep_the_log(self):
+        """A recreate gives the service a fresh anonymous volume."""
+        anonymous = {"type": "volume", "target": "/app/logs"}
+        named = {"type": "volume", "source": "proxy-logs", "target": "/app/logs"}
+        assert rollout.find_log_mount({"volumes": [anonymous]}) is None
+        assert rollout.find_log_mount({"volumes": [named]}) == named
 
     def test_the_startup_line_must_name_exactly_the_calendars(self):
         line = "INFO - Create-exempt calendars (… recorded in /app/logs/x.jsonl): a@example.com, primary\n"
@@ -900,7 +925,9 @@ class TestItStopsBeforeChangingAnything:
     def test_when_the_log_directory_is_not_mounted(self, host):
         host.write_compose(ENV_FILE_COMPOSE.replace("./logs:/app/logs", "./creds:/app/credentials"))
         before = host.snapshot()
-        self._assert_stopped(host, host.run(), before, "Nothing is mounted at /app/logs")
+        self._assert_stopped(
+            host, host.run(), before, "No host directory or named volume is mounted at /app/logs"
+        )
 
     def test_when_the_compose_command_drops_the_create_log(self, host):
         host.write_compose(
