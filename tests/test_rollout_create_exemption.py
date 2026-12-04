@@ -1,0 +1,786 @@
+"""The rollout script for the create-only exemption (scripts/rollout_create_exemption.py).
+
+Two layers. The text helpers are tested directly. The script as a whole is run
+as a subprocess against a throwaway compose project and git checkout, with a
+stand-in `docker` first on PATH: it passes `docker compose config` through to
+the real docker (which needs no daemon for that), so the question "does the
+setting reach the service" is answered by compose itself, and it fakes and
+records everything that would touch a container (ps, inspect, build, up, logs,
+exec).
+
+Everything here is synthetic: no real host, calendar or secret.
+"""
+
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).parent.parent / "scripts" / "rollout_create_exemption.py"
+_spec = importlib.util.spec_from_file_location("rollout_create_exemption", SCRIPT)
+rollout = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rollout)
+
+VAR = "APPROVAL_EXEMPT_CREATE_CALENDARS"
+SECRET = "synthetic-token-900000"
+
+
+# =============================================================================
+# Text helpers
+# =============================================================================
+
+
+class TestCalendarsArgument:
+    @pytest.mark.parametrize(
+        "value",
+        ["primary", "c_900000synthetic@group.calendar.google.com", "primary,owner@example.com"],
+    )
+    def test_plain_id_lists_pass(self, value):
+        assert rollout.validate_calendars(value) == value
+
+    @pytest.mark.parametrize(
+        "value",
+        ["", "primary, other@example.com", "primary;rm", "$(id)", "a b", "primary,", "x\ny@z.com"],
+    )
+    def test_anything_else_stops(self, value):
+        with pytest.raises(rollout.Stop):
+            rollout.validate_calendars(value)
+
+
+class TestEnvFileText:
+    def test_value_of_the_last_assignment(self):
+        text = f"A=1\n{VAR}=old\nexport {VAR}='primary'\n"
+        assert rollout.env_value(text, VAR) == "primary"
+        assert rollout.env_value(text, "MISSING") is None
+
+    def test_a_longer_name_is_not_a_match(self):
+        assert rollout.env_value(f"{VAR}_X=1\n", VAR) is None
+
+    def test_append_adds_one_line_and_a_missing_newline(self):
+        assert rollout.add_env_line("A=1", VAR, "primary") == f"A=1\n{VAR}=primary\n"
+        assert rollout.add_env_line("A=1\n", VAR, "primary") == f"A=1\n{VAR}=primary\n"
+        assert rollout.add_env_line("", VAR, "primary") == f"{VAR}=primary\n"
+
+    def test_remove_takes_only_that_variables_lines(self):
+        text = f"A=1\n{VAR}=primary\n{VAR}_X=keep\nB=2\n"
+        assert rollout.remove_env_lines(text, VAR) == f"A=1\n{VAR}_X=keep\nB=2\n"
+
+
+MAPPING_COMPOSE = textwrap.dedent(
+    """\
+    services:
+      other:
+        image: busybox
+        environment:
+          OTHER: "1"
+      api-proxy:
+        build: ../src
+        environment:
+          NTFY_TOKEN: ${NTFY_TOKEN}
+          # a comment
+          EXTERNAL_BASE_URL: ${EXTERNAL_BASE_URL:-}
+        volumes:
+          - ./logs:/app/logs
+    """
+)
+
+LIST_COMPOSE = textwrap.dedent(
+    """\
+    services:
+      api-proxy:
+        build: ../src
+        environment:
+        - NTFY_TOKEN=${NTFY_TOKEN}
+        - EXTERNAL_BASE_URL
+        volumes:
+        - ./logs:/app/logs
+    """
+)
+
+
+class TestInsertEnvironmentEntry:
+    def test_mapping_style_gets_a_mapping_entry_after_the_last_one(self):
+        new, at, line = rollout.insert_environment_entry(MAPPING_COMPOSE, "api-proxy", VAR)
+        assert line == f"      {VAR}: ${{{VAR}:-}}"
+        lines = new.split("\n")
+        assert lines[at - 1] == line
+        assert lines[at - 2].strip() == "EXTERNAL_BASE_URL: ${EXTERNAL_BASE_URL:-}"
+        assert lines[at].strip() == "volumes:"
+        # Nothing else moved: taking the line out gives the original back.
+        del lines[at - 1]
+        assert "\n".join(lines) == MAPPING_COMPOSE
+
+    def test_list_style_at_the_keys_own_indent_gets_a_list_item(self):
+        new, at, line = rollout.insert_environment_entry(LIST_COMPOSE, "api-proxy", VAR)
+        assert line == f"    - {VAR}=${{{VAR}:-}}"
+        lines = new.split("\n")
+        assert lines[at - 2] == "    - EXTERNAL_BASE_URL"
+        assert lines[at] == "    volumes:"
+
+    def test_another_services_block_is_left_alone(self):
+        new, _, _ = rollout.insert_environment_entry(MAPPING_COMPOSE, "api-proxy", VAR)
+        assert new.split("\n")[:5] == MAPPING_COMPOSE.split("\n")[:5]
+
+    def test_an_entry_already_there_means_no_change(self):
+        once, _, _ = rollout.insert_environment_entry(MAPPING_COMPOSE, "api-proxy", VAR)
+        assert rollout.insert_environment_entry(once, "api-proxy", VAR) == (once, None, None)
+        once, _, _ = rollout.insert_environment_entry(LIST_COMPOSE, "api-proxy", VAR)
+        assert rollout.insert_environment_entry(once, "api-proxy", VAR) == (once, None, None)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param("services:\n  api-proxy:\n    build: .\n", id="no-environment-block"),
+            pytest.param(
+                "services:\n  api-proxy:\n    environment: {A: b}\n", id="flow-style-block"
+            ),
+            pytest.param("services:\n  api-proxy:\n    environment:\n\t  A: b\n", id="tabs"),
+            pytest.param(
+                "services:\n  api-proxy:\n    environment:\n      A: |\n        x\n        y\n",
+                id="multi-line-value",
+            ),
+            pytest.param("services:\n  web:\n    environment:\n      A: b\n", id="no-such-service"),
+            pytest.param("version: '3'\n", id="no-services"),
+        ],
+    )
+    def test_a_layout_it_is_not_sure_of_gives_none(self, text):
+        assert rollout.insert_environment_entry(text, "api-proxy", VAR) is None
+
+
+class TestResolvedConfigChecks:
+    def test_changed_paths_names_exactly_what_differs(self):
+        before = {"services": {"api-proxy": {"environment": {"A": "1"}, "volumes": [{"t": 1}]}}}
+        after = {
+            "services": {"api-proxy": {"environment": {"A": "1", VAR: "p"}, "volumes": [{"t": 1}]}}
+        }
+        assert rollout.changed_paths(before, after) == [rollout.env_path_in_config("api-proxy")]
+        assert rollout.changed_paths(before, before) == []
+
+    def test_only_the_variable_itself_may_change_and_other_services_are_named(self):
+        own = rollout.env_path_in_config("api-proxy")
+        other = rollout.env_path_in_config("other")
+        assert rollout.others_seeing([own], "api-proxy") == []
+        assert rollout.others_seeing([other, own], "api-proxy") == ["other"]
+        # Not reaching the service at all, or touching anything else, is not acceptable.
+        assert rollout.others_seeing([], "api-proxy") is None
+        assert rollout.others_seeing([other], "api-proxy") is None
+        assert (
+            rollout.others_seeing([own, "services.api-proxy.volumes[0].source"], "api-proxy")
+            is None
+        )
+        assert (
+            rollout.others_seeing([own, "services.other.environment.NTFY_TOKEN"], "api-proxy")
+            is None
+        )
+        assert rollout.others_seeing([own, f"services.other.labels.{VAR}"], "api-proxy") is None
+
+    def test_log_mount_must_cover_the_log_directory(self):
+        logs = {"type": "bind", "source": "/srv/logs", "target": "/app/logs"}
+        assert rollout.find_log_mount({"volumes": [logs]}) == logs
+        assert rollout.find_log_mount({"volumes": [{**logs, "target": "/app"}]}) is not None
+        assert rollout.find_log_mount({"volumes": [{**logs, "target": "/app/logs2"}]}) is None
+        assert rollout.find_log_mount({"volumes": [{**logs, "target": "/app/credentials"}]}) is None
+        assert rollout.find_log_mount({"volumes": [{**logs, "type": "tmpfs"}]}) is None
+        assert rollout.find_log_mount({}) is None
+
+    def test_a_replaced_command_must_still_name_the_create_log(self):
+        assert rollout.log_location_problem({"command": None}) is None
+        assert rollout.log_location_problem({"command": ["api-proxy", "--web-confirm"]})
+        assert (
+            rollout.log_location_problem(
+                {"command": ["api-proxy", "--event-create-log", "/app/logs/event-creates.jsonl"]}
+            )
+            is None
+        )
+        assert (
+            rollout.log_location_problem(
+                {"command": ["api-proxy"], "environment": {"EVENT_CREATE_LOG": "/app/logs/x"}}
+            )
+            is None
+        )
+
+    def test_the_startup_line_must_name_exactly_the_calendars(self):
+        line = "INFO - Create-exempt calendars (… recorded in /app/logs/x.jsonl): a@example.com, primary\n"
+        assert rollout.names_calendars(line, "primary,a@example.com")
+        assert not rollout.names_calendars(line, "primary")
+        assert not rollout.names_calendars(line, "primary,a@example.com,b@example.com")
+
+    def test_the_plan_code_follows_the_plan(self):
+        plan = {"edits": [{"file": "/x/.env", "line": "A=1"}], "steps": ["build"]}
+        assert rollout.plan_code(plan) == rollout.plan_code(json.loads(json.dumps(plan)))
+        assert rollout.plan_code(plan) != rollout.plan_code({**plan, "steps": []})
+
+
+# =============================================================================
+# The script, end to end
+# =============================================================================
+
+FAKE_DOCKER = r'''#!/usr/bin/env python3
+"""Stand-in docker: real `compose config`, everything else faked and recorded."""
+import json, os, subprocess, sys
+
+argv = sys.argv[1:]
+state_path = os.environ["FAKE_DOCKER_STATE"]
+state = json.load(open(state_path))
+with open(os.environ["FAKE_DOCKER_CALLS"], "a") as calls:
+    calls.write(json.dumps(argv) + "\n")
+
+def save():
+    json.dump(state, open(state_path, "w"))
+
+def real(args):
+    return subprocess.run([state["real_docker"], *args], capture_output=True, text=True)
+
+VAR = "APPROVAL_EXEMPT_CREATE_CALENDARS"
+if argv[:1] == ["ps"]:
+    wanted = [a.split("=", 2)[2] for a in argv if a.startswith("label=com.docker.compose.service=")]
+    for c in state["containers"]:
+        service = c["Config"]["Labels"]["com.docker.compose.service"]
+        if wanted and service == wanted[0]:
+            print(c["Id"])
+        elif not wanted:
+            print(service)
+elif argv[:1] == ["inspect"]:
+    print(json.dumps([c for c in state["containers"] if c["Id"] in argv[1:]]))
+elif argv[:1] == ["compose"]:
+    verbs = ("config", "build", "up", "ps", "logs", "exec")
+    at = next(i for i, a in enumerate(argv) if a in verbs)
+    head, verb, rest = argv[:at], argv[at], argv[at + 1:]
+    if verb == "config":
+        done = real(argv)
+        out = done.stdout
+        project_dir = head[head.index("--project-directory") + 1]
+        if state.get("real_config_hides_var") and project_dir == state["stack"] and done.returncode == 0:
+            # Compose disagreeing with the rehearsal: the real directory does not pass the variable on.
+            resolved = json.loads(out)
+            for service in resolved["services"].values():
+                (service.get("environment") or {}).pop(VAR, None)
+            out = json.dumps(resolved)
+        sys.stdout.write(out); sys.stderr.write(done.stderr); sys.exit(done.returncode)
+    elif verb == "build":
+        sys.exit(state.get("build_exit", 0))
+    elif verb == "up":
+        service = rest[-1]
+        resolved = json.loads(real(head + ["config", "--format", "json"]).stdout)
+        env = resolved["services"][service].get("environment") or {}
+        for c in state["containers"]:
+            if c["Config"]["Labels"]["com.docker.compose.service"] == service:
+                c["Config"]["Env"] = [f"{k}={v}" for k, v in env.items()]
+                c["State"]["Running"] = not state.get("crash")
+        value = env.get(VAR)
+        if state.get("exemption_off"):
+            state["logs"] = "ERROR - APPROVAL_EXEMPT_CREATE_CALENDARS is set (primary) but there is no usable event create log: the exemption is off, so ...\n"
+        elif value:
+            names = ", ".join(sorted(value.split(","))) + state.get("extra_calendar", "")
+            state["logs"] = ("INFO - Create-exempt calendars (event creates bypass the queue, each recorded in "
+                             "/app/logs/event-creates.jsonl): " + names + "\n")
+        else:
+            state["logs"] = "INFO - Starting API Proxy on 0.0.0.0:8000\n"
+        save()
+    elif verb == "ps":
+        for c in state["containers"]:
+            if c["Config"]["Labels"]["com.docker.compose.service"] == rest[-1]:
+                print(c["Id"])
+    elif verb == "logs":
+        sys.stdout.write(state.get("logs", ""))
+    elif verb == "exec":
+        sys.exit(state.get("log_file_exit", 0))
+else:
+    sys.exit(f"fake docker: unexpected {argv}")
+'''
+
+ENV_FILE_COMPOSE = textwrap.dedent(
+    """\
+    services:
+      api-proxy:
+        build: ../src
+        env_file: .env
+        volumes:
+          - ./logs:/app/logs
+      other:
+        image: busybox
+    """
+)
+
+
+def _git(cwd, *args):
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Synthetic",
+        "GIT_AUTHOR_EMAIL": "synthetic@example.com",
+        "GIT_COMMITTER_NAME": "Synthetic",
+        "GIT_COMMITTER_EMAIL": "synthetic@example.com",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+    }
+    done = subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+@pytest.fixture(scope="module")
+def real_docker():
+    """Path of the real docker, whose `compose config` the stand-in passes through to."""
+    path = shutil.which("docker")
+    usable = bool(path) and (
+        subprocess.run([path, "compose", "version"], capture_output=True).returncode == 0
+    )
+    if not usable:
+        if os.environ.get("CI"):
+            pytest.fail("docker compose is needed for the rollout-script tests and is not here")
+        pytest.skip("docker compose is not installed")
+    return path
+
+
+class Host:
+    """A throwaway 'Docker host': a compose project, a checkout, and the stand-in docker."""
+
+    def __init__(self, root: Path, real_docker: str):
+        self.root = root
+        self.stack = root / "stack"
+        self.src = root / "src"
+        self.calls_file = root / "docker-calls.jsonl"
+        self.state_file = root / "docker-state.json"
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "docker"
+        fake.write_text(FAKE_DOCKER)
+        fake.chmod(0o755)
+        self.env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_DOCKER_STATE": str(self.state_file),
+            "FAKE_DOCKER_CALLS": str(self.calls_file),
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+        for name in ("COMPOSE_FILE", "COMPOSE_PROJECT_NAME", VAR, "NTFY_TOKEN"):
+            self.env.pop(name, None)
+
+        # An upstream with the feature merged, and a checkout one commit behind it.
+        seed = root / "seed"
+        seed.mkdir()
+        _git(seed, "init", "-q", "-b", "main")
+        (seed / "Dockerfile").write_text("FROM scratch\n")
+        _git(seed, "add", "-A")
+        _git(seed, "commit", "-q", "-m", "before the change")
+        _git(root, "clone", "-q", "--bare", str(seed), "origin.git")
+        _git(root, "clone", "-q", str(root / "origin.git"), "src")
+        feature = seed / rollout.FEATURE_FILE
+        feature.parent.mkdir(parents=True)
+        feature.write_text("# synthetic stand-in for the merged change\n")
+        _git(seed, "add", "-A")
+        _git(seed, "commit", "-q", "-m", "the change")
+        _git(seed, "push", "-q", str(root / "origin.git"), "main")
+        self.upstream_head = _git(seed, "rev-parse", "HEAD")
+
+        self.stack.mkdir()
+        (self.stack / "logs").mkdir()
+        self.write_compose(ENV_FILE_COMPOSE)
+        (self.stack / ".env").write_text(f"NTFY_TOKEN={SECRET}\n")
+        (self.stack / ".env").chmod(0o600)
+        self.set_state(
+            real_docker=real_docker,
+            stack=str(self.stack),
+            containers=[
+                self._container("api-proxy", "c900001"),
+                self._container("other", "c900002"),
+            ],
+        )
+
+    def _container(self, service, ident):
+        return {
+            "Id": ident,
+            "State": {"Running": True},
+            "Config": {
+                "Env": [f"NTFY_TOKEN={SECRET}"],
+                "Labels": {
+                    "com.docker.compose.service": service,
+                    "com.docker.compose.project": "stack",
+                    "com.docker.compose.project.working_dir": str(self.stack),
+                    "com.docker.compose.project.config_files": str(
+                        self.stack / "docker-compose.yml"
+                    ),
+                },
+            },
+        }
+
+    def write_compose(self, text):
+        (self.stack / "docker-compose.yml").write_text(text)
+
+    def set_state(self, **changes):
+        state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+        state.update(changes)
+        self.state_file.write_text(json.dumps(state))
+
+    def run(self, *args):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--wait", "0", *args],
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+
+    def plan_code(self, *args):
+        done = self.run(*args)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "DRY RUN: no file, setting or container was changed." in done.stdout
+        return done.stdout.rsplit("--plan ", 1)[1].split()[0]
+
+    def apply(self, *args):
+        return self.run(*args, "--apply", "--plan", self.plan_code(*args))
+
+    def calls(self):
+        if not self.calls_file.exists():
+            return []
+        return [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+
+    def container_touching_calls(self):
+        """Docker calls that build, start or enter a container."""
+        verbs = {"build", "up", "exec", "run", "restart", "down", "rm", "stop", "pull"}
+        return [call for call in self.calls() if call[:1] == ["compose"] and verbs & set(call)]
+
+    def snapshot(self):
+        """Every file under the stack directory with its text and mode, plus the checkout's HEAD."""
+        files = {
+            str(path.relative_to(self.stack)): (path.read_text(), path.stat().st_mode)
+            for path in sorted(self.stack.rglob("*"))
+            if path.is_file()
+        }
+        return files, _git(self.src, "rev-parse", "HEAD"), _git(self.src, "status", "--porcelain")
+
+    def env_text(self):
+        return (self.stack / ".env").read_text()
+
+
+@pytest.fixture
+def host(tmp_path, real_docker):
+    return Host(tmp_path, real_docker)
+
+
+class TestDryRun:
+    def test_it_says_what_it_would_do_and_changes_nothing(self, host):
+        before = host.snapshot()
+
+        done = host.run()
+
+        assert done.returncode == 0, done.stderr
+        assert host.snapshot() == before
+        assert host.container_touching_calls() == []
+        out = done.stdout
+        assert f"Add this line at the end of {host.stack / '.env'}:" in out
+        assert f"{VAR}=primary" in out
+        assert "docker compose up -d --no-deps api-proxy" in out
+        assert f"to {host.upstream_head[:12]}: 1 commit(s)" in out
+        assert f"host directory {host.stack / 'logs'}" in out
+        assert "DRY RUN: no file, setting or container was changed." in out
+        assert "--apply --plan " in out
+
+    def test_it_never_shows_a_value_from_the_env_file(self, host):
+        done = host.run()
+        assert SECRET not in done.stdout + done.stderr
+
+    def test_it_leaves_no_temporary_directory_behind(self, host, tmp_path):
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        host.env["TMPDIR"] = str(scratch)
+        host.run()
+        assert list(scratch.iterdir()) == []
+
+    def test_the_plan_code_is_stable_and_follows_the_calendars(self, host):
+        assert host.plan_code() == host.plan_code()
+        assert host.plan_code() != host.plan_code("--calendars", "primary,owner@example.com")
+
+
+class TestApply:
+    def test_it_adds_the_line_updates_the_checkout_and_recreates_only_the_service(self, host):
+        done = host.apply()
+
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert host.env_text() == f"NTFY_TOKEN={SECRET}\n{VAR}=primary\n"
+        assert (host.stack / ".env").stat().st_mode & 0o777 == 0o600
+        backups = list(host.stack.glob(".env.bak-issue28-*"))
+        assert len(backups) == 1 and backups[0].read_text() == f"NTFY_TOKEN={SECRET}\n"
+        assert re.fullmatch(r"\.env\.bak-issue28-\d{8}T\d{6}Z", backups[0].name)
+        assert backups[0].stat().st_mode & 0o777 == 0o600
+        # The startup line is looked for in the log since just before the recreate.
+        (logs_call,) = [call for call in host.calls() if "logs" in call]
+        since = logs_call[logs_call.index("--since") + 1]
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", since)
+        assert _git(host.src, "rev-parse", "HEAD") == host.upstream_head
+        touching = [call[call.index("-f") + 2 :] for call in host.container_touching_calls()]
+        assert touching == [
+            ["build", "api-proxy"],
+            ["up", "-d", "--no-deps", "api-proxy"],
+            ["exec", "-T", "api-proxy", "test", "-f", "/app/logs/event-creates.jsonl"],
+        ]
+        assert "Create-exempt calendars (event creates bypass the queue" in done.stdout
+        assert "Done: the create-only exemption is live." in done.stdout
+        assert SECRET not in done.stdout + done.stderr
+
+    def test_every_compose_call_names_the_project_and_its_file(self, host):
+        host.apply()
+        compose_calls = [call for call in host.calls() if call[:1] == ["compose"]]
+        assert compose_calls
+        for call in compose_calls:
+            assert call[1:3] == ["-p", "stack"]
+            assert call[3] == "--project-directory"
+            assert "-f" in call
+
+    def test_without_the_plan_code_nothing_happens(self, host):
+        before = host.snapshot()
+
+        done = host.run("--apply")
+
+        assert done.returncode == 1
+        assert "Nothing was changed" in done.stderr
+        assert host.snapshot() == before
+        assert host.container_touching_calls() == []
+
+    def test_a_plan_that_changed_since_the_dry_run_is_refused(self, host):
+        code = host.plan_code()
+        (host.stack / ".env").write_text(f"NTFY_TOKEN={SECRET}\n{VAR}=primary\n")
+        before = host.snapshot()
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert host.snapshot() == before
+        assert host.container_touching_calls() == []
+
+    def test_a_second_run_finds_nothing_to_do(self, host):
+        host.apply()
+        before = host.snapshot()
+        calls_before = len(host.container_touching_calls())
+
+        done = host.run()
+
+        assert done.returncode == 0
+        assert "Nothing to do: it is already applied." in done.stdout
+        assert host.snapshot() == before
+        assert len(host.container_touching_calls()) == calls_before
+
+    def test_other_calendars_can_be_named(self, host):
+        done = host.apply("--calendars", "primary,owner@example.com")
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert host.env_text().endswith(f"{VAR}=primary,owner@example.com\n")
+
+
+class TestWhenServicesShareOneEnvFile:
+    def test_the_plan_names_the_other_service_that_will_see_the_setting(self, host):
+        host.write_compose(
+            ENV_FILE_COMPOSE.replace(
+                "    image: busybox\n", "    image: busybox\n    env_file: .env\n"
+            )
+        )
+
+        dry = host.run()
+        assert dry.returncode == 0, dry.stderr
+        assert "also read by: other" in dry.stdout
+
+        done = host.apply()
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert host.env_text() == f"NTFY_TOKEN={SECRET}\n{VAR}=primary\n"
+        touching = [call[call.index("-f") + 2 :] for call in host.container_touching_calls()]
+        assert ["up", "-d", "--no-deps", "api-proxy"] in touching
+        assert not any("other" in call for call in touching)
+
+
+class TestWhenTheComposeFileListsVariablesOneByOne:
+    @pytest.mark.parametrize(
+        ("compose", "entry"),
+        [
+            pytest.param(MAPPING_COMPOSE, f"{VAR}: ${{{VAR}:-}}", id="mapping"),
+            pytest.param(LIST_COMPOSE, f"- {VAR}=${{{VAR}:-}}", id="list"),
+        ],
+    )
+    def test_it_adds_the_env_line_and_one_entry_to_the_services_block(self, host, compose, entry):
+        host.write_compose(compose)
+
+        dry = host.run()
+        assert dry.returncode == 0, dry.stderr
+        assert f"Add this line at the end of {host.stack / '.env'}:" in dry.stdout
+        assert f"of {host.stack / 'docker-compose.yml'} (in the api-proxy service" in dry.stdout
+        assert entry in dry.stdout
+        assert (host.stack / "docker-compose.yml").read_text() == compose
+
+        done = host.apply()
+
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert host.env_text() == f"NTFY_TOKEN={SECRET}\n{VAR}=primary\n"
+        new_compose = (host.stack / "docker-compose.yml").read_text()
+        added = [line for line in new_compose.split("\n") if line not in compose.split("\n")]
+        assert [line.strip() for line in added] == [entry]
+        assert len(list(host.stack.glob("docker-compose.yml.bak-issue28-*"))) == 1
+        state = json.loads(host.state_file.read_text())
+        assert f"{VAR}=primary" in state["containers"][0]["Config"]["Env"]
+
+
+class TestItStopsBeforeChangingAnything:
+    def _assert_stopped(self, host, done, before, *fragments):
+        assert done.returncode == 1, done.stdout
+        assert "STOPPED:" in done.stderr
+        for fragment in fragments:
+            assert fragment in done.stderr
+        assert host.snapshot() == before
+        assert host.container_touching_calls() == []
+
+    def test_when_the_log_directory_is_not_mounted(self, host):
+        host.write_compose(ENV_FILE_COMPOSE.replace("./logs:/app/logs", "./creds:/app/credentials"))
+        before = host.snapshot()
+        self._assert_stopped(host, host.run(), before, "Nothing is mounted at /app/logs")
+
+    def test_when_the_compose_command_drops_the_create_log(self, host):
+        host.write_compose(
+            ENV_FILE_COMPOSE.replace(
+                "    env_file: .env\n",
+                '    env_file: .env\n    command: ["uv", "run", "api-proxy", "--web-confirm"]\n',
+            )
+        )
+        before = host.snapshot()
+        self._assert_stopped(host, host.run(), before, "replaces the image's command")
+
+    def test_when_the_change_is_not_merged_upstream(self, host, tmp_path):
+        # Point the checkout's upstream back at the commit before the change.
+        _git(tmp_path / "origin.git", "update-ref", "refs/heads/main", "HEAD~1")
+        before = host.snapshot()
+        self._assert_stopped(host, host.run(), before, "Merge the pull request first")
+
+    def test_when_the_checkout_has_uncommitted_changes(self, host):
+        (host.src / "Dockerfile").write_text("FROM scratch\n# local edit\n")
+        before = host.snapshot()
+        self._assert_stopped(host, host.run(), before, "uncommitted changes", "Dockerfile")
+
+    def test_when_the_setting_is_already_there_with_another_value(self, host):
+        (host.stack / ".env").write_text(f"NTFY_TOKEN={SECRET}\n{VAR}=owner@example.com\n")
+        before = host.snapshot()
+        self._assert_stopped(host, host.run(), before, "already sets", "does not overwrite")
+
+    def test_when_no_container_of_the_service_exists(self, host):
+        before = host.snapshot()
+        done = host.run("--service", "proxy")
+        self._assert_stopped(host, done, before, "No container", "api-proxy, other")
+
+    def test_when_the_calendar_list_is_not_plain_ids(self, host):
+        before = host.snapshot()
+        self._assert_stopped(host, host.run("--calendars", "primary; echo x"), before)
+        assert host.calls() == []
+
+    def test_when_no_edit_makes_the_setting_reach_the_service(self, host):
+        # No env_file and no environment block: nothing this script knows how to edit.
+        host.write_compose(ENV_FILE_COMPOSE.replace("    env_file: .env\n", ""))
+        before = host.snapshot()
+        self._assert_stopped(host, host.run(), before, "Could not find an edit")
+
+
+class TestWhenAnApplyGoesWrong:
+    def test_a_failed_build_puts_the_files_back_and_leaves_the_container_alone(self, host):
+        code = host.plan_code()
+        env_before = host.env_text()
+        host.set_state(build_exit=1)
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert host.env_text() == env_before
+        assert "The running container was not touched." in done.stdout
+        assert not any("up" in call for call in host.container_touching_calls())
+
+    def test_a_container_that_reports_the_exemption_off_is_a_failure(self, host):
+        code = host.plan_code()
+        host.set_state(exemption_off=True)
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "did not check out" in done.stderr
+        assert "the exemption is off" in done.stderr
+        assert "wait for approval as before" in done.stderr
+        assert "Done:" not in done.stdout
+
+    def test_a_startup_line_naming_other_calendars_is_a_failure(self, host):
+        code = host.plan_code()
+        host.set_state(extra_calendar=", owner@example.com")
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "the startup line names different calendars" in done.stderr
+
+    def test_if_compose_does_not_pass_the_setting_on_after_all_the_files_go_back(self, host):
+        """The rehearsal said the edit works; the check after the real edit is
+        what counts, and it comes before anything is built or restarted."""
+        code = host.plan_code()
+        env_before = host.env_text()
+        head_before = _git(host.src, "rev-parse", "HEAD")
+        host.set_state(real_config_hides_var=True)
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "After the edit `docker compose config` shows" in done.stderr
+        assert host.env_text() == env_before
+        assert _git(host.src, "rev-parse", "HEAD") == head_before
+        assert host.container_touching_calls() == []
+
+    def test_a_missing_create_log_file_is_a_failure(self, host):
+        code = host.plan_code()
+        host.set_state(log_file_exit=1)
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "does not exist in the container" in done.stderr
+
+    def test_a_container_that_is_not_running_is_a_failure(self, host):
+        code = host.plan_code()
+        host.set_state(crash=True)
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "the container is not running" in done.stderr
+
+
+class TestUndo:
+    def test_undo_takes_the_line_out_and_recreates_without_rebuilding(self, host):
+        assert host.apply().returncode == 0
+        host.calls_file.unlink()
+
+        dry = host.run("--undo")
+        assert dry.returncode == 0, dry.stderr
+        assert f"Remove the {VAR}= line from {host.stack / '.env'}" in dry.stdout
+        assert host.container_touching_calls() == []
+        assert VAR in host.env_text()
+
+        done = host.apply("--undo")
+
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert host.env_text() == f"NTFY_TOKEN={SECRET}\n"
+        touching = [call[call.index("-f") + 2 :] for call in host.container_touching_calls()]
+        assert touching == [["up", "-d", "--no-deps", "api-proxy"]]
+        assert "every create waits for approval again" in done.stdout
+        state = json.loads(host.state_file.read_text())
+        assert not any(pair.startswith(VAR) for pair in state["containers"][0]["Config"]["Env"])
+
+    def test_undo_with_nothing_set_does_nothing(self, host):
+        before = host.snapshot()
+        done = host.run("--undo")
+        assert done.returncode == 0
+        assert "Nothing to do: it is already undone." in done.stdout
+        assert host.snapshot() == before
+        assert host.container_touching_calls() == []
