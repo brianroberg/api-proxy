@@ -23,6 +23,12 @@ from api_proxy.confirmation import (
 
 logger = logging.getLogger(__name__)
 
+# How a request got past handle_confirmation(); recorded in the create log.
+GATE_NOT_REQUIRED = "not_required"  # the confirmation mode does not gate it
+GATE_APPROVED = "approved"  # the operator approved it
+GATE_EXEMPT_CALENDAR = "exempt_calendar"  # APPROVAL_EXEMPT_CALENDARS
+GATE_EXEMPT_CREATE = "exempt_create"  # APPROVAL_EXEMPT_CREATE_CALENDARS
+
 # Create router with authentication dependency
 router = APIRouter(
     prefix="/calendar/v3",
@@ -186,10 +192,13 @@ async def handle_confirmation(
     event_end: str | None = None,
     rsvp_response: str | None = None,
     calendar_id: str | None = None,
-) -> None:
+    is_create: bool = False,
+) -> str:
     """
     Handle confirmation if required. Raises HTTPException if rejected or if
-    the confirmation window expired with no operator response.
+    the confirmation window expired with no operator response. Otherwise
+    returns how the request got through, one of the ``GATE_*`` values, which
+    the create log records.
 
     ``calendar_id`` is passed only by the event write handlers (create /
     update / patch / delete). When it is one of the configured
@@ -199,17 +208,29 @@ async def handle_confirmation(
     attendees is outward communication, not bookkeeping on an agent-owned
     calendar, so it never bypasses: it falls through to the gate like any
     other write.
+
+    ``is_create`` is passed as True by ``create_event`` and by nothing else.
+    With it, a calendar in the create-only list also skips the gate — see
+    ``_is_create_exempt``. It is a flag, not a test of ``method``, because the
+    RSVP route is a POST too.
     """
     if not requires_confirmation(method, is_modify):
-        return
+        return GATE_NOT_REQUIRED
 
-    if _is_exempt_calendar_write(is_modify, calendar_id) and not _sends_invitations(send_updates):
+    if not _sends_invitations(send_updates):
         key_name = getattr(request.state, "api_key_name", "unknown")
-        logger.info(
-            f"Approval bypassed for exempt calendar: {method} {path} "
-            f"calendar_id={calendar_id} (key: {key_name})"
-        )
-        return
+        if _is_exempt_calendar_write(is_modify, calendar_id):
+            logger.info(
+                f"Approval bypassed for exempt calendar: {method} {path} "
+                f"calendar_id={calendar_id} (key: {key_name})"
+            )
+            return GATE_EXEMPT_CALENDAR
+        if is_create and _is_create_exempt(is_modify, calendar_id):
+            logger.info(
+                f"Approval bypassed for create-exempt calendar: {method} {path} "
+                f"calendar_id={calendar_id} (key: {key_name})"
+            )
+            return GATE_EXEMPT_CREATE
 
     handler = get_confirmation_handler()
     confirmation_request = ConfirmationRequest(
@@ -226,7 +247,7 @@ async def handle_confirmation(
 
     outcome = await handler.confirm(confirmation_request)
     if outcome is ConfirmationOutcome.APPROVED:
-        return
+        return GATE_APPROVED
 
     key_name = getattr(request.state, "api_key_name", "unknown")
     if outcome is ConfirmationOutcome.EXPIRED:
@@ -273,6 +294,24 @@ def _is_exempt_calendar_write(is_modify: bool, calendar_id: str | None) -> bool:
     if not is_modify or calendar_id is None:
         return False
     return calendar_id in get_config().approval_exempt_calendars
+
+
+def _is_create_exempt(is_modify: bool, calendar_id: str | None) -> bool:
+    """
+    Whether an event create on this calendar may skip the gate.
+
+    The calendar must be in ``Config.approval_exempt_create_calendars`` (exact
+    string equality on the decoded id, as in ``_is_exempt_calendar_write``)
+    AND a create log must be configured: the operator's condition for dropping
+    the prompt is that every such create is recorded, so with nowhere to
+    record it the create queues like any other write.
+    """
+    if not is_modify or calendar_id is None:
+        return False
+    config = get_config()
+    if config.event_create_log is None:
+        return False
+    return calendar_id in config.approval_exempt_create_calendars
 
 
 def _sends_invitations(send_updates: str | None) -> bool:
@@ -551,6 +590,7 @@ async def create_event(
         event_start=_format_event_datetime(body.start),
         event_end=_format_event_datetime(body.end),
         calendar_id=calendar_id,
+        is_create=True,
     )
 
     params = {}
