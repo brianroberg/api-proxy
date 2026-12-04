@@ -657,6 +657,25 @@ class TestWhatTheDryRunSaysOfItself:
         assert "not a git repository" in str(stopped.value)
 
 
+class TestTheCopiesItLeaves:
+    def test_a_finished_apply_names_the_copies_and_says_they_stay(self, host):
+        """Each copy holds whatever the env file held, secrets included, and
+        nothing removes it. The operator has to be told it is there."""
+        code = host.plan_code()
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 0, done.stderr
+        (backup,) = host.stack.glob(".env.bak-issue28-*")
+        assert f"Left in place: {backup}" in done.stdout
+        assert "delete" in done.stdout
+        assert SECRET not in done.stdout
+
+    def test_the_dry_run_says_the_copies_stay(self, host):
+        done = host.run()
+        assert "and is left there" in done.stdout
+
+
 class TestWhatComposeSaysIsNotRepeated:
     def test_a_compose_error_that_quotes_an_env_value_is_not_relayed(self, host):
         """Compose quotes the offending line of an env file in its error, and

@@ -907,7 +907,10 @@ def describe(plan: dict) -> str:
         else:
             say(f"  {number}. Remove the {VAR}= line from {edit['file']}.")
     if plan["edits"]:
-        say("     Each file is copied to <name>.bak-issue28-<time> first.")
+        say(
+            "     Each file is copied to <name>.bak-issue28-<time> first, and is left there: "
+            "the copy holds all the file held."
+        )
         if plan["mode"] == "apply":
             number += 1
             say(
@@ -1135,6 +1138,12 @@ def execute(project: Project, plan: dict, wait: float) -> None:
             else "the setting is out; every create waits for approval again."
         )
     )
+    for _, backup in backups:
+        print(
+            f"Left in place: {backup}, a copy of the file as it was (everything in it, with "
+            "the same permissions). This script never removes it; delete it when it is no "
+            "longer wanted."
+        )
 
 
 def main(argv=None) -> int:
