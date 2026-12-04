@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from api_proxy.auth import verify_api_key
+from api_proxy.config import get_config
 from api_proxy.confirmation import (
     ConfirmationOutcome,
     ConfirmationRequest,
@@ -20,6 +21,7 @@ from api_proxy.gmail.models import (
     DraftRequest,
     ModifyMessageRequest,
 )
+from api_proxy.gmail.protected_labels import protected_among
 
 logger = logging.getLogger(__name__)
 
@@ -415,6 +417,42 @@ def label_operation_type(add_ids: list[str] | None, remove_ids: list[str] | None
     return "label"
 
 
+def _refuse_protected_label_adds(
+    request: Request, message_id: str, add_ids: list[str] | None
+) -> None:
+    """
+    Refuse, with a 403, a modify that would add a protected label.
+
+    Called before anything else is done with the request: no call to Gmail
+    (not even the reads that fill in an approval prompt) and no approval
+    prompt, so no confirmation mode and no operator approval lets it through.
+    The message says "policy" and avoids the word "operator": callers read
+    "rejected by operator" as a declined approval, which this is not.
+
+    This is the one allowed route that can put a label on a message. A route
+    added later that can do the same needs this check too
+    (tests/test_protected_labels.py pins the routes that are not allowed).
+    """
+    refused = protected_among(add_ids, get_config().protected_label_ids)
+    if not refused:
+        return
+    key_name = getattr(request.state, "api_key_name", "unknown")
+    logger.warning(
+        f"Refused to add protected label(s) {', '.join(refused)} to message "
+        f"{message_id} (key: {key_name})"
+    )
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "error": "forbidden",
+            "message": "Refused by policy: adding a protected label "
+            f"({', '.join(refused)}) is not allowed through the proxy. "
+            "It is applied by hand in Gmail. This is not a declined approval "
+            "and asking again will not change it.",
+        },
+    )
+
+
 @router.post("/{user_id}/messages/{message_id}/modify")
 async def modify_message(
     request: Request,
@@ -432,6 +470,7 @@ async def modify_message(
     # on it (review of #29, B2).
     for label in (body.addLabelIds or []) + (body.removeLabelIds or []):
         validate_resource_id(label, "label")
+    _refuse_protected_label_adds(request, message_id, body.addLabelIds)
 
     # Only fetch display metadata when confirmation will actually be shown
     add_names = body.addLabelIds

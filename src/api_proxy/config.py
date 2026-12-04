@@ -51,6 +51,13 @@ class Config:
     # approval/password.py). None: the approval page refuses everyone.
     approval_password_hash: str | None = None
 
+    # Gmail label ids that no caller may ADD through the proxy (removing one is
+    # allowed). The operator applies these labels by hand; an agent that could
+    # apply them would be granting itself what they stand for. Set from
+    # PROTECTED_LABEL_IDS or --protected-label-ids; matched by id, never by
+    # name (gmail/protected_labels.py). Empty = nothing is protected.
+    protected_label_ids: frozenset[str] = frozenset()
+
     # Calendars whose event writes (create/update/patch/delete) bypass the
     # approval queue. Matched by exact string equality against the decoded
     # calendarId path parameter; empty = no exemptions. Set from the
