@@ -133,6 +133,17 @@ def append_record(path: Path, record: dict) -> None:
         os.close(fd)
 
 
+def ensure_writable(path: Path) -> None:
+    """
+    Make sure the log can be appended to, creating it (and its directory) if
+    it is not there yet. Writes nothing to an existing file. Raises
+    ``OSError`` if the path cannot be used.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    os.close(fd)
+
+
 class CreateRecord:
     """
     One create's pair of lines.

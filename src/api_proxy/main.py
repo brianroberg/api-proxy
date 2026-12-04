@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api_proxy.approval.password import PASSWORD_HASH_ENV, parse_password_hash
 from api_proxy.calendar.client import close_calendar_client
+from api_proxy.calendar.create_log import ensure_writable
 from api_proxy.calendar.handlers import router as calendar_router
 from api_proxy.config import Config, ConfirmationMode, parse_exempt_calendars, set_config
 from api_proxy.gmail.client import close_gmail_client
@@ -27,6 +28,9 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+CREATE_EXEMPT_ENV = "APPROVAL_EXEMPT_CREATE_CALENDARS"
+CREATE_LOG_ENV = "EVENT_CREATE_LOG"
 
 
 def configure_logging(log_file: Path | None = None) -> None:
@@ -402,6 +406,23 @@ def parse_args() -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--approval-exempt-create-calendars",
+        default=os.environ.get(CREATE_EXEMPT_ENV, ""),
+        help="Comma-separated calendar ids on which creating an event (and "
+        "nothing else) bypasses the approval queue; matched by exact id. Has "
+        "no effect without --event-create-log. "
+        f"(default: the {CREATE_EXEMPT_ENV} environment variable, else none)",
+    )
+
+    parser.add_argument(
+        "--event-create-log",
+        type=Path,
+        default=_env_path(CREATE_LOG_ENV),
+        help="Append-only JSON-lines file recording every calendar event "
+        f"create (default: the {CREATE_LOG_ENV} environment variable, else no record)",
+    )
+
+    parser.add_argument(
         "--reload",
         action="store_true",
         help="Enable auto-reload for development",
@@ -415,6 +436,55 @@ def parse_args() -> argparse.Namespace:
     )
 
     return parser.parse_args()
+
+
+def _env_path(name: str) -> Path | None:
+    """A path from the environment; unset or blank is None."""
+    value = os.environ.get(name, "").strip()
+    return Path(value) if value else None
+
+
+def _usable_event_create_log(path: Path | None) -> Path | None:
+    """
+    The create log path if it can be written, else None with an ERROR.
+
+    Dropping an unusable path, rather than keeping it, is what makes the
+    failure safe: with no log in the Config the create-only exemption is off
+    and creates wait for approval, where a kept path would refuse them one by
+    one. The rest of the proxy starts either way.
+    """
+    if path is None:
+        return None
+    try:
+        ensure_writable(path)
+    except OSError as e:
+        logger.error(
+            f"The event create log {path} cannot be written ({type(e).__name__}: "
+            f"{e.strerror or e}): no event creates will be recorded until it is "
+            "fixed and the proxy restarted"
+        )
+        return None
+    return path
+
+
+def _report_create_settings(config: Config) -> None:
+    """Say at startup what the create log and the create-only exemption will do."""
+    if config.event_create_log is not None:
+        logger.info(f"Event create log (every calendar event create): {config.event_create_log}")
+    if not config.approval_exempt_create_calendars:
+        return
+    calendars = ", ".join(sorted(config.approval_exempt_create_calendars))
+    if config.event_create_log is None:
+        logger.error(
+            f"{CREATE_EXEMPT_ENV} is set ({calendars}) but there is no usable event "
+            f"create log (--event-create-log / {CREATE_LOG_ENV}): the exemption is off, "
+            "so event creates on those calendars wait for approval like any other write"
+        )
+        return
+    logger.info(
+        f"Create-exempt calendars (event creates bypass the queue, each recorded in "
+        f"{config.event_create_log}): {calendars}"
+    )
 
 
 def _check_approval_password(encoded: str | None) -> None:
@@ -470,6 +540,10 @@ def main() -> int:
         ntfy_url=args.ntfy_url,
         external_base_url=args.external_base_url,
         approval_exempt_calendars=parse_exempt_calendars(args.approval_exempt_calendars),
+        approval_exempt_create_calendars=parse_exempt_calendars(
+            args.approval_exempt_create_calendars
+        ),
+        event_create_log=_usable_event_create_log(args.event_create_log),
         # Environment only, never a flag: a flag's value shows in the process list.
         approval_password_hash=os.environ.get(PASSWORD_HASH_ENV, "").strip() or None,
     )
@@ -499,6 +573,7 @@ def main() -> int:
             "Approval-exempt calendars (event writes bypass the queue): "
             + ", ".join(sorted(config.approval_exempt_calendars))
         )
+    _report_create_settings(config)
     logger.info(f"API keys file: {config.api_keys_file}")
     logger.info(f"Token file: {config.token_file}")
 
