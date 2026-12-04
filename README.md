@@ -828,6 +828,35 @@ filters are not allowed at all, and a draft's `labelIds` are not forwarded.
 The proxy cannot stop a label being applied outside it: in Gmail itself, by a
 Gmail filter, or by another program holding the account's credentials.
 
+#### Rolling it out on the Docker host
+
+`scripts/rollout_protected_labels.py` does it in one step, with a dry run first.
+The label is made by hand in Gmail beforehand (Gmail on the web: the left
+sidebar, More, Create new label); the script does not create, change or apply
+labels.
+
+```bash
+# Dry run: finds the label's id by its name and prints what an apply would do
+python3 scripts/rollout_protected_labels.py --label-name 'NAME'
+# Apply exactly that, with the ids and the plan code the dry run printed
+python3 scripts/rollout_protected_labels.py --label-ids ID --apply --plan CODE
+# The way back (also a dry run first): no label is protected afterwards
+python3 scripts/rollout_protected_labels.py --undo
+```
+
+- The ids given are the whole list. To protect a second label later, run it
+  again with both ids; it replaces the line.
+- The dry run checks each id against the account's label list, with one
+  read-only request to Gmail made from inside the running container, and shows
+  the chosen labels only. It also runs `git fetch` in the checkout.
+- An apply sets `PROTECTED_LABEL_IDS` where the service reads it (the env file,
+  plus an entry in the compose file's `environment:` list when the service
+  takes its variables one by one), updates the checkout, rebuilds the image,
+  recreates the service with `docker compose up -d --no-deps`, and then
+  requires the proxy's startup line to list exactly those ids. It prints that
+  line. If the check fails it says the labels are to be treated as not
+  protected.
+
 ### Credential Protection
 
 - Google OAuth credentials are stored server-side only
