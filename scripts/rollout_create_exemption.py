@@ -89,27 +89,26 @@ def validate_calendars(value: str) -> str:
     return ",".join(dict.fromkeys(value.split(",")))
 
 
+def _assignment(line: str):
+    """(name, raw value) if the line assigns a variable, as compose reads env files; else None."""
+    match = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$", line.rstrip("\r\n"))
+    return (match.group(1), match.group(2)) if match else None
+
+
 def env_value(text: str, name: str):
     """The value an env file gives `name` (its last assignment), or None."""
     found = None
     for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("export "):
-            stripped = stripped[len("export ") :].lstrip()
-        if stripped.startswith(f"{name}="):
-            found = stripped[len(name) + 1 :].strip()
+        assigned = _assignment(line)
+        if assigned and assigned[0] == name:
+            found = assigned[1].strip()
             if len(found) >= 2 and found[0] == found[-1] and found[0] in "\"'":
                 found = found[1:-1]
     return found
 
 
 def env_keys(text: str) -> set:
-    keys = set()
-    for line in text.splitlines():
-        match = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=", line)
-        if match:
-            keys.add(match.group(1))
-    return keys
+    return {assigned[0] for assigned in map(_assignment, text.splitlines()) if assigned}
 
 
 def add_env_line(text: str, name: str, value: str) -> str:
@@ -121,11 +120,11 @@ def add_env_line(text: str, name: str, value: str) -> str:
 
 def remove_env_lines(text: str, name: str) -> str:
     """`text` without any line assigning `name`."""
-    kept = [
-        line
-        for line in text.splitlines(keepends=True)
-        if not re.match(rf"\s*(?:export\s+)?{re.escape(name)}=", line)
-    ]
+    kept = []
+    for line in text.splitlines(keepends=True):
+        assigned = _assignment(line)
+        if not (assigned and assigned[0] == name):
+            kept.append(line)
     return "".join(kept)
 
 

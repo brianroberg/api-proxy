@@ -60,6 +60,15 @@ class TestEnvFileText:
         assert rollout.env_value(text, VAR) == "primary"
         assert rollout.env_value(text, "MISSING") is None
 
+    def test_an_assignment_with_spaces_round_the_equals_sign_is_seen(self):
+        """Compose accepts `NAME = value`, so the script must too, or it would
+        append a second line that overrides the one already there."""
+        text = f"A=1\n{VAR} = owner@example.com\nexport  {VAR}\t=\t'primary'\nB=2\n"
+        assert rollout.env_value(f"A=1\n{VAR} = owner@example.com\n", VAR) == "owner@example.com"
+        assert rollout.env_value(text, VAR) == "primary"
+        assert VAR in rollout.env_keys(f"{VAR} = x\n")
+        assert rollout.remove_env_lines(text, VAR) == "A=1\nB=2\n"
+
     def test_a_longer_name_is_not_a_match(self):
         assert rollout.env_value(f"{VAR}_X=1\n", VAR) is None
 
