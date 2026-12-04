@@ -631,6 +631,32 @@ class TestDryRun:
         assert host.plan_code() != host.plan_code("--calendars", "primary,owner@example.com")
 
 
+class TestWhatTheDryRunSaysOfItself:
+    """The dry run fetches from the checkout's remote, which moves its
+    remote-tracking refs. It may not say it changes nothing."""
+
+    def test_the_script_and_the_readme_do_not_claim_it_changes_nothing(self):
+        readme = (Path(__file__).parent.parent / "README.md").read_text()
+        assert "changes nothing" not in rollout.__doc__
+        assert "without changing anything" not in rollout.__doc__
+        assert "git fetch" in rollout.__doc__
+        assert "changes nothing until given `--apply`" not in " ".join(readme.split())
+
+    def test_a_stop_after_the_fetch_does_not_say_nothing_was_changed(self, host):
+        done = host.run("--apply", "--plan", "000000000000")
+        assert done.returncode == 1
+        assert "Nothing was changed" not in done.stderr
+        assert "No file, setting or container was changed" in done.stderr
+
+    def test_what_git_says_when_it_refuses_the_checkout_is_shown(self, tmp_path):
+        """Git refusing a checkout (owned by another user, say) is not the same
+        as there being no checkout, and only git's message tells them apart."""
+        with pytest.raises(rollout.Stop) as stopped:
+            rollout.git_state(tmp_path)
+        assert "Git said:" in str(stopped.value)
+        assert "not a git repository" in str(stopped.value)
+
+
 class TestWhatComposeSaysIsNotRepeated:
     def test_a_compose_error_that_quotes_an_env_value_is_not_relayed(self, host):
         """Compose quotes the offending line of an env file in its error, and
@@ -829,7 +855,7 @@ class TestApply:
         done = host.run("--apply")
 
         assert done.returncode == 1
-        assert "Nothing was changed" in done.stderr
+        assert "No file, setting or container was changed" in done.stderr
         assert host.snapshot() == before
         assert host.container_touching_calls() == []
 

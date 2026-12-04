@@ -4,7 +4,7 @@
 Run it on the host where the api-proxy container runs, from anywhere:
 
     python3 scripts/rollout_create_exemption.py                  # shows the calendar ids in use
-    python3 scripts/rollout_create_exemption.py --calendars ID   # dry run: changes nothing
+    python3 scripts/rollout_create_exemption.py --calendars ID   # dry run: edits no file, touches no container
     python3 scripts/rollout_create_exemption.py --calendars ID --apply --plan <code from the dry run>
     python3 scripts/rollout_create_exemption.py --undo           # dry run of the way back
 
@@ -23,9 +23,12 @@ What an apply does, in this order, stopping at the first thing that is off:
      create log file present, and the proxy's own startup line naming the
      calendars.
 
-The dry run works all of that out without changing anything and prints it,
-ending with a plan code. An apply recomputes the plan and refuses to run if
-its code differs from the one given, so what runs is what was shown.
+The dry run works all of that out and prints it, ending with a plan code. It
+edits no file and touches no container. It does run `git fetch` in the
+checkout the image is built from, to see how far behind it is, which updates
+that checkout's record of its remote and no working file. An apply recomputes
+the plan and refuses to run if its code differs from the one given: the code
+covers the edits, the commits, and the service's resolved configuration.
 
 The dry run never prints the contents of an env file or the values in the
 compose configuration; it names files, keys and the one line it adds. To test
@@ -716,15 +719,17 @@ def plan_edits(project: Project, value: str):
         f"Could not find an edit that makes {VAR} reach the {service} service and changes nothing else.\n"
         f"  Env files tried in {project.directory}: {names}.\n"
         f"  Compose files: {', '.join(file.name for file in project.files)}.\n"
-        "Nothing was changed. This needs a look at how the compose file passes variables to the service."
+        "No file, setting or container was changed. This needs a look at how the compose file passes variables to the service."
     )
 
 
 def git_state(context: Path) -> dict:
-    code, out, _ = run(["git", "-C", context, "rev-parse", "--show-toplevel"], check=False)
+    code, out, err = run(["git", "-C", context, "rev-parse", "--show-toplevel"], check=False)
     if code != 0:
+        said = " ".join(err.split()) or "nothing"
         raise Stop(
-            f"The image is built from {context}, which is not a git checkout; this script cannot update it."
+            f"The image is built from {context}, which git does not open as a checkout, so "
+            f"this script cannot update it. Git said: {said}"
         )
     top = Path(out.strip())
     _, branch, _ = run(["git", "-C", top, "rev-parse", "--abbrev-ref", "HEAD"])
@@ -1228,7 +1233,7 @@ def main(argv=None) -> int:
         if args.plan != code:
             raise Stop(
                 f"The plan is now {code}, not {args.plan or '(none given)'}: something changed since the dry run, "
-                "or --plan was left out. Nothing was changed. Read the plan above and run again with its code."
+                "or --plan was left out. No file, setting or container was changed. Read the plan above and run again with its code."
             )
         print()
         execute(project, plan, args.wait)

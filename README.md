@@ -943,7 +943,9 @@ proxy log. Mount `/app/logs` from the host, or the record is lost whenever the
 container is recreated. `scripts/rollout_create_exemption.py` adds the setting
 on a Docker host and checks that mount first. Run with no arguments it lists
 the calendar ids recent creates used; with `--calendars ID` it prints what it
-would change and changes nothing until given `--apply` and the plan code.
+would change. Until given `--apply` and the plan code it edits no file and
+touches no container; it does run `git fetch` in the checkout the image is
+built from.
 
 Name the calendar exactly as callers send it. `primary` and the account's
 address reach the same calendar but are different ids here, so a list holding
