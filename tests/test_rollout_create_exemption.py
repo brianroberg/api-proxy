@@ -561,7 +561,7 @@ class TestDryRun:
         out = done.stdout
         assert f"Add this line at the end of {host.stack / '.env'}:" in out
         assert f"{VAR}=primary" in out
-        assert "docker compose up -d --no-deps api-proxy" in out
+        assert "docker compose up -d --no-deps --force-recreate api-proxy" in out
         assert f"to {host.upstream_head[:12]}: 1 commit(s)" in out
         assert f"host directory {host.stack / 'logs'}" in out
         assert "DRY RUN: no file, setting or container was changed." in out
@@ -693,7 +693,7 @@ class TestApply:
         touching = [call[call.index("-f") + 2 :] for call in host.container_touching_calls()]
         assert touching == [
             ["build", "api-proxy"],
-            ["up", "-d", "--no-deps", "api-proxy"],
+            ["up", "-d", "--no-deps", "--force-recreate", "api-proxy"],
             ["exec", "-T", "api-proxy", "test", "-f", "/app/logs/event-creates.jsonl"],
         ]
         assert "Create-exempt calendars (event creates bypass the queue" in done.stdout
@@ -765,7 +765,7 @@ class TestWhenServicesShareOneEnvFile:
         assert done.returncode == 0, done.stdout + done.stderr
         assert host.env_text() == f"NTFY_TOKEN={SECRET}\n{VAR}=primary\n"
         touching = [call[call.index("-f") + 2 :] for call in host.container_touching_calls()]
-        assert ["up", "-d", "--no-deps", "api-proxy"] in touching
+        assert ["up", "-d", "--no-deps", "--force-recreate", "api-proxy"] in touching
         assert not any("other" in call for call in touching)
 
 
@@ -967,7 +967,7 @@ class TestUndo:
         assert done.returncode == 0, done.stdout + done.stderr
         assert host.env_text() == f"NTFY_TOKEN={SECRET}\n"
         touching = [call[call.index("-f") + 2 :] for call in host.container_touching_calls()]
-        assert touching == [["up", "-d", "--no-deps", "api-proxy"]]
+        assert touching == [["up", "-d", "--no-deps", "--force-recreate", "api-proxy"]]
         assert "every create waits for approval again" in done.stdout
         state = json.loads(host.state_file.read_text())
         assert not any(pair.startswith(VAR) for pair in state["containers"][0]["Config"]["Env"])
