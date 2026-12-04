@@ -83,7 +83,8 @@ def validate_calendars(value: str) -> str:
             f"--calendars {value!r} is not a comma-separated list of calendar ids "
             "(no spaces; 'primary' or ids of the form name@host)."
         )
-    return value
+    # Each id once, in the order given: the proxy keeps a set.
+    return ",".join(dict.fromkeys(value.split(",")))
 
 
 def env_value(text: str, name: str):
@@ -316,6 +317,17 @@ _CREATE_REQUEST = re.compile(
 )
 
 
+def log_lines(log_text: str) -> list:
+    """
+    The log's records: split at newlines and nowhere else.
+
+    Not `splitlines()`, which also breaks at form feeds, file separators,
+    U+0085, U+2028 and others. A caller can put any of those in a request
+    path, and what followed it would then stand as a line of its own.
+    """
+    return log_text.split("\n")
+
+
 def log_message(line: str):
     """
     (level, message) of one line of the proxy's log, or (None, line).
@@ -346,7 +358,7 @@ def create_ids_in_log(log_text: str) -> dict:
     creating events; it shows what was sent, not what should be exempt.
     """
     counts = {}
-    for line in log_text.splitlines():
+    for line in log_lines(log_text):
         level, message = log_message(line)
         match = _CREATE_REQUEST.match(message) if level == "INFO" else None
         if match:
@@ -374,8 +386,55 @@ def describe_ids_in_use(counts: dict, chosen: list) -> str:
 
 
 def names_calendars(startup_line: str, value: str) -> bool:
-    """Whether the proxy's startup line ends with exactly this calendar list."""
-    return startup_line.rstrip().endswith(": " + ", ".join(sorted(value.split(","))))
+    """Whether the proxy's startup line names exactly these calendars."""
+    listed = startup_line.rstrip().rsplit(": ", 1)[-1]
+    return {part.strip() for part in listed.split(",")} == set(value.split(","))
+
+
+def startup_problems(log_text: str, plan: dict):
+    """
+    (problems, the startup line) from the proxy's log since it last started.
+
+    For an apply the proxy must have said, at INFO, that these calendars are
+    create-exempt, and must not have said, at ERROR, that the exemption is
+    off. For an undo it must have said neither.
+    """
+    undo = plan["mode"] == "undo"
+    messages = [log_message(line) for line in log_lines(log_text)]
+    active = [m for level, m in messages if level == "INFO" and m.startswith(STARTUP_ACTIVE)]
+    problems = []
+    if any(level == "ERROR" and STARTUP_OFF in m for level, m in messages):
+        problems.append("the proxy says the exemption is off (see the ERROR line in its log)")
+    if undo and active:
+        problems.append("the proxy still reports create-exempt calendars at startup")
+    if not undo:
+        if not active:
+            problems.append(
+                "the proxy's startup line naming the create-exempt calendars has not appeared"
+            )
+        elif not names_calendars(active[-1], plan["value"]):
+            problems.append("the startup line names different calendars: " + active[-1].strip())
+    return problems, (active[-1].strip() if active else None)
+
+
+def failure_advice(mode: str, problems: list) -> str:
+    """What to tell the operator after a recreate that did not check out."""
+    if mode == "undo":
+        return (
+            "The setting was taken out of the files, but the running proxy may still be "
+            "skipping approval for event creates. Look at the service's log and its "
+            "environment before relying on it."
+        )
+    if any("the exemption is off" in problem for problem in problems):
+        return (
+            "The proxy says the exemption is off, so event creates wait for approval as before. "
+            "The files stay edited; `--undo` takes the setting out again."
+        )
+    return (
+        "Do not assume either way: the proxy may be skipping approval for event creates on "
+        "the calendars its own startup line names, or on none. The files stay edited; "
+        "`--undo` takes the setting out again."
+    )
 
 
 def plan_code(plan: dict) -> str:
@@ -756,7 +815,8 @@ def describe(plan: dict) -> str:
     say("")
     if not plan["steps"]:
         say(
-            "Nothing to do: it is already " + ("applied." if plan["mode"] == "apply" else "undone.")
+            "Nothing to change: the setting is already "
+            + ("in place. What the proxy says:" if plan["mode"] == "apply" else "out.")
         )
         return "\n".join(out)
     say("This is what an apply will do, in order:")
@@ -895,25 +955,9 @@ def check_container(project: Project, plan: dict, since: str, wait: float) -> li
                 check=False,
             )
             logs += errors
-            messages = [log_message(line) for line in logs.splitlines()]
-            active = [
-                m for level, m in messages if level == "INFO" and m.startswith(STARTUP_ACTIVE)
-            ]
-            if any(level == "ERROR" and STARTUP_OFF in m for level, m in messages):
-                problems.append(
-                    "the proxy says the exemption is off (see the ERROR line in its log)"
-                )
-            if undo and active:
-                problems.append("the proxy still reports create-exempt calendars at startup")
+            found, shown = startup_problems(logs, plan)
+            problems.extend(found)
             if not undo:
-                if not active:
-                    problems.append(
-                        "the proxy's startup line naming the create-exempt calendars has not appeared"
-                    )
-                elif not names_calendars(active[-1], plan["value"]):
-                    problems.append(
-                        "the startup line names different calendars: " + active[-1].strip()
-                    )
                 code, _, _ = run(
                     project.compose("exec", "-T", project.service, "test", "-f", LOG_PATH),
                     check=False,
@@ -921,7 +965,7 @@ def check_container(project: Project, plan: dict, since: str, wait: float) -> li
                 if code != 0:
                     problems.append(f"{LOG_PATH} does not exist in the container")
             if not problems and not undo:
-                print("  " + active[-1].strip())
+                print("  " + shown)
         if not problems or time.monotonic() >= deadline:
             return problems
         time.sleep(2)
@@ -961,8 +1005,8 @@ def execute(project: Project, plan: dict, wait: float) -> None:
         raise Stop(
             "The service was recreated but did not check out:\n  - "
             + "\n  - ".join(problems)
-            + "\nUntil this is sorted out, event creates wait for approval as before (that is the failure "
-            "direction). The files stay edited; `--undo` takes the setting out again."
+            + "\n"
+            + failure_advice(plan["mode"], problems)
         )
     print(
         "Done: "
@@ -1025,6 +1069,25 @@ def main(argv=None) -> int:
         code = plan_code(plan)
         print(describe(plan))
         if not plan["steps"]:
+            if plan["mode"] == "apply":
+                # The files and the container agree. Has the proxy said so too?
+                # Only what this container has logged since it started: an
+                # earlier start's lines say nothing about this one.
+                started = (project.container.get("State") or {}).get("StartedAt")
+                window = ["--since", started] if started else ["--tail", "20000"]
+                _, logs, errors = run(
+                    project.compose("logs", "--no-color", *window, args.service), check=False
+                )
+                problems, shown = startup_problems(logs + errors, plan)
+                if problems:
+                    raise Stop(
+                        "The setting is in the files and in the container, but the proxy's log "
+                        "does not confirm it:\n  - "
+                        + "\n  - ".join(problems)
+                        + "\n"
+                        + failure_advice("apply", problems)
+                    )
+                print("  " + shown)
             return 0
         if not args.apply:
             flags = "".join(

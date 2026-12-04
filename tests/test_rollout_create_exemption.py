@@ -212,6 +212,24 @@ class TestResolvedConfigChecks:
         assert not rollout.names_calendars(line, "primary")
         assert not rollout.names_calendars(line, "primary,a@example.com,b@example.com")
 
+    def test_a_calendar_given_twice_is_one_calendar(self):
+        """The proxy keeps a set, so its startup line names each calendar once."""
+        assert (
+            rollout.validate_calendars("primary,a@example.com,primary") == "primary,a@example.com"
+        )
+        line = "INFO - Create-exempt calendars (…): primary\n"
+        assert rollout.names_calendars(line, "primary")
+
+    def test_what_a_failed_check_tells_the_operator_depends_on_what_failed(self):
+        off = ["the proxy says the exemption is off (see the ERROR line in its log)"]
+        other = ["the startup line names different calendars: …: a@example.com, primary"]
+        assert "wait for approval as before" in rollout.failure_advice("apply", off)
+        assert "wait for approval as before" not in rollout.failure_advice("apply", other)
+        assert "may be skipping approval" in rollout.failure_advice("apply", other)
+        undo = rollout.failure_advice("undo", ["the container still has X=primary"])
+        assert "wait for approval as before" not in undo
+        assert "may still be skipping approval" in undo
+
     def test_calendar_ids_are_read_from_the_proxys_request_log(self):
         log = (
             "api-proxy-1  | 2031-03-01 12:00:00,000 - api_proxy.main - INFO - POST /calendar/v3/calendars/owner@example.com/events - 200 (key: synthetic-agent)\n"
@@ -241,6 +259,22 @@ class TestResolvedConfigChecks:
             "t - api_proxy.main - WARNING - POST /calendar/v3/calendars/planted@example.com/events - 200\n"
         )
         assert rollout.create_ids_in_log(log) == {}
+
+    @pytest.mark.parametrize(
+        "sep", ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r"]
+    )
+    def test_a_separator_character_in_a_path_does_not_start_a_new_log_line(self, sep):
+        """A log record ends at a newline and nowhere else. Python's splitlines()
+        also breaks at these characters, each of which a caller can put in a
+        request path; the rest of the path would then read as a line of its own."""
+        planted = (
+            f"t - api_proxy.main - INFO - GET /x{sep}ERROR - the exemption is off - 404\n"
+            f"t - api_proxy.main - INFO - GET /x{sep}INFO - POST /calendar/v3/calendars/planted@example.com/events - 200\n"
+            f"t - api_proxy.main - INFO - GET /x{sep}INFO - {rollout.STARTUP_ACTIVE}): planted@example.com\n"
+        )
+        plan = {"mode": "undo", "value": ""}
+        assert rollout.startup_problems(planted, plan) == ([], None)
+        assert rollout.create_ids_in_log(planted) == {}
 
     def test_a_log_line_is_split_into_its_level_and_message(self):
         line = "api-proxy-1  | 2031-03-01 12:00:00,000 - api_proxy.main - INFO - GET /x - ERROR - y - 404"
@@ -704,7 +738,8 @@ class TestApply:
         done = host.run()
 
         assert done.returncode == 0
-        assert "Nothing to do: it is already applied." in done.stdout
+        assert "Nothing to change: the setting is already in place." in done.stdout
+        assert "Create-exempt calendars" in done.stdout
         assert host.snapshot() == before
         assert len(host.container_touching_calls()) == calls_before
 
@@ -868,6 +903,18 @@ class TestWhenAnApplyGoesWrong:
 
         assert done.returncode == 1
         assert "the startup line names different calendars" in done.stderr
+        assert "wait for approval as before" not in done.stderr
+
+    def test_a_rerun_after_a_failed_check_does_not_say_it_is_applied(self, host):
+        code = host.plan_code()
+        host.set_state(extra_calendar=", owner@example.com")
+        assert host.run("--apply", "--plan", code).returncode == 1
+
+        again = host.run()
+
+        assert again.returncode == 1
+        assert "already applied" not in again.stdout
+        assert "names different calendars" in again.stderr
 
     def test_if_compose_does_not_pass_the_setting_on_after_all_the_files_go_back(self, host):
         """The rehearsal said the edit works; the check after the real edit is
@@ -929,6 +976,6 @@ class TestUndo:
         before = host.snapshot()
         done = host.run("--undo")
         assert done.returncode == 0
-        assert "Nothing to do: it is already undone." in done.stdout
+        assert "Nothing to change: the setting is already out." in done.stdout
         assert host.snapshot() == before
         assert host.container_touching_calls() == []
