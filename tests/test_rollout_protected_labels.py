@@ -525,7 +525,7 @@ class Host:
     def plan_code(self, *args):
         done = self.run(*args)
         assert done.returncode == 0, done.stdout + done.stderr
-        assert "DRY RUN: no file, setting or container was changed." in done.stdout
+        assert "DRY RUN: no file in the compose project" in done.stdout
         return done.stdout.rsplit("--plan ", 1)[1].split()[0]
 
     def apply(self, *args):
@@ -581,13 +581,18 @@ class TestDryRun:
         assert f"{READ_ID}  (named {READ_NAME!r} in Gmail)" in done.stdout
         assert "docker compose up -d --no-deps api-proxy" in done.stdout
         assert f"{host.upstream_head[:12]}" in done.stdout
-        assert "DRY RUN: no file, setting or container was changed." in done.stdout
+        assert (
+            "DRY RUN: no file in the compose project, no setting and no container was changed."
+            in done.stdout
+        )
         assert host.snapshot() == before
         assert host.changing_calls() == []
 
     def test_it_says_which_calls_it_did_make(self, host):
         done = host.run()
-        assert "one read-only request to Gmail" in done.stdout
+        assert "asked Gmail for the label list" in done.stdout
+        # The proxy's client may renew its stored token on the way: said, not hidden.
+        assert "may renew the stored token" in done.stdout
         assert "git fetch" in done.stdout
 
     def test_the_lookup_runs_in_the_service_container_with_its_token_file(self, host):
@@ -650,7 +655,7 @@ class TestChoosingTheLabels:
         done = host.run("--label-ids", "Label_900000000000000009")
         assert done.returncode == 1
         assert "Label_900000000000000009" in done.stderr
-        assert "Nothing was changed" in done.stderr
+        assert "No file in the compose project and no container was changed." in done.stderr
 
     def test_a_lookup_that_fails_stops(self, host):
         host.set_state(lookup_exit=1)

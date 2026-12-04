@@ -52,7 +52,7 @@ class TestUnusableEntries:
 
     @pytest.mark.parametrize(
         "entry",
-        ["assistant/relay-ok", "relay ok", "Label_9000​01", "Label_1;Label_2", "étiquette"],
+        ["synthetic/relay-ok", "relay ok", "Label_9000​01", "Label_1;Label_2", "étiquette"],
     )
     def test_a_label_name_or_anything_not_an_id_is_unusable(self, entry):
         """The likely mistake is the label's name where its id belongs. A request
@@ -279,7 +279,7 @@ class TestWhatStaysAllowed:
         _config(api_keys_file, token_file)
 
         response = client.post(
-            MODIFY_URL, json={"addLabelIds": ["assistant/relay-ok"]}, headers=auth_headers
+            MODIFY_URL, json={"addLabelIds": ["synthetic/relay-ok"]}, headers=auth_headers
         )
 
         assert response.status_code == 400
@@ -496,12 +496,12 @@ class TestStartup:
 
     def test_an_entry_that_is_not_an_id_is_an_error_and_shuts_label_adds(self, run_main, caplog):
         with caplog.at_level(logging.INFO, logger="api_proxy.main"):
-            run_main("--protected-label-ids", f"assistant/relay-ok,{READ_LABEL}")
+            run_main("--protected-label-ids", f"synthetic/relay-ok,{READ_LABEL}")
 
         errors = _messages(caplog, logging.ERROR)
         assert len(errors) == 1
         assert "PROTECTED_LABEL_IDS" in errors[0]
-        assert "assistant/relay-ok" in errors[0]
+        assert "synthetic/relay-ok" in errors[0]
         assert "every request that adds a label is refused" in errors[0]
         # The proxy cannot tell which label the bad entry was meant for, so it
         # shuts the part the setting guards: adding labels.

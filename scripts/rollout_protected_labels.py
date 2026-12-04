@@ -3,7 +3,7 @@
 
 Run it on the host where the api-proxy container runs, from anywhere:
 
-    python3 scripts/rollout_protected_labels.py --label-name 'NAME'   # dry run: finds the id, changes nothing
+    python3 scripts/rollout_protected_labels.py --label-name 'NAME'   # dry run: finds the id, shows the plan
     python3 scripts/rollout_protected_labels.py --label-ids ID[,ID]   # dry run with ids
     python3 scripts/rollout_protected_labels.py --label-ids ID[,ID] --apply --plan <code from the dry run>
     python3 scripts/rollout_protected_labels.py --undo                # dry run of the way back
@@ -29,13 +29,15 @@ The dry run works all of that out and prints it, ending with a plan code. An
 apply recomputes the plan and refuses to run if its code differs from the one
 given.
 
-Two things the dry run does besides reading files: it runs `git fetch` in the
-checkout, and it makes one read-only request to Gmail (the label list), from
-inside the running api-proxy container with the proxy's own token, to check
-that each id is a label of the account. Of that list it shows the chosen
-labels and no others. It does not print the contents of an env file or the
-values in the compose configuration; it names files, keys and the one line it
-sets. To test whether the setting would reach the service it builds a
+Two things the dry run does besides reading files. It runs `git fetch` in the
+checkout, which updates the checkout's record of its upstream. And it asks
+Gmail for the label list, from inside the running api-proxy container with the
+proxy's own client and token, to check that each id is a label of the account;
+that is a read, but the client renews the stored token file when Gmail says
+the token is stale, as the running proxy does. Of the label list it shows the
+chosen labels. Of the env files and the compose configuration it shows file
+names, keys, the line it sets and, when it replaces one, the
+PROTECTED_LABEL_IDS line that is there now. To test whether the setting would reach the service it builds a
 throwaway directory (mode 0700, removed afterwards) holding links to the
 compose directory's entries and edited copies of the files it would change.
 
@@ -139,7 +141,7 @@ def choose_labels(labels: list, ids: list, names: list) -> list:
         label = by_id.get(label_id)
         if label is None:
             raise Stop(
-                f"The account has no label with the id {label_id}. Nothing was changed. "
+                f"The account has no label with the id {label_id}. No file in the compose project and no container was changed. "
                 "An id that is not a real label's would be listed by the proxy and protect nothing."
             )
         chosen[label_id] = label
@@ -149,7 +151,7 @@ def choose_labels(labels: list, ids: list, names: list) -> list:
             raise Stop(
                 f"The account has no label named {name!r} (the name must match exactly, "
                 "with any parent label, as in 'parent/child'). Create it in Gmail by hand, "
-                "then run this again. Nothing was changed."
+                "then run this again. No file in the compose project and no container was changed."
             )
         if len(matches) > 1:
             raise Stop(
@@ -160,7 +162,7 @@ def choose_labels(labels: list, ids: list, names: list) -> list:
         if label.get("type") != "user":
             raise Stop(
                 f"{label_id} is a system label of Gmail, not one made by hand; this script "
-                "protects user labels only. Nothing was changed."
+                "protects user labels only. No file in the compose project and no container was changed."
             )
     return [{"id": i, "name": chosen[i].get("name")} for i in sorted(chosen)]
 
@@ -664,7 +666,7 @@ def plan_edits(project: Project, value: str):
         f"Could not find an edit that makes {VAR} reach the {service} service and changes nothing else.\n"
         f"  Env files tried in {project.directory}: {names}.\n"
         f"  Compose files: {', '.join(file.name for file in project.files)}.\n"
-        "Nothing was changed. This needs a look at how the compose file passes variables to the service."
+        "No file in the compose project and no container was changed. This needs a look at how the compose file passes variables to the service."
     )
 
 
@@ -737,7 +739,7 @@ def look_up_labels(project: Project) -> list:
         last = (err.strip().splitlines() or ["no message"])[-1]
         raise Stop(
             f"This script could not ask Gmail for the label list from inside the {project.service} "
-            f"container (exit {code}: {last}). Nothing was changed. If the ids are known to be "
+            f"container (exit {code}: {last}). No file in the compose project and no container was changed. If the ids are known to be "
             "right, --label-ids with --skip-label-check goes on without this check."
         )
     return labels_from_lookup(out)
@@ -1117,11 +1119,12 @@ def main(argv=None) -> int:
                 did.append("ran `git fetch` in the checkout, to see what an update would bring")
             if looked_up:
                 did.append(
-                    "made one read-only request to Gmail from inside the running container, "
-                    "for the label list"
+                    "asked Gmail for the label list from inside the running container, a read; "
+                    "the proxy's client may renew the stored token on the way, as it does in "
+                    "normal running"
                 )
             print(
-                "\nDRY RUN: no file, setting or container was changed."
+                "\nDRY RUN: no file in the compose project, no setting and no container was changed."
                 + (f" (It {' and '.join(did)}.)" if did else "")
                 + f"\nTo do exactly this:\n  python3 {sys.argv[0]}{flags} --apply --plan {code}"
             )
@@ -1129,7 +1132,7 @@ def main(argv=None) -> int:
         if args.plan != code:
             raise Stop(
                 f"The plan is now {code}, not {args.plan or '(none given)'}: something changed since the dry run, "
-                "or --plan was left out. Nothing was changed. Read the plan above and run again with its code."
+                "or --plan was left out. No file in the compose project and no container was changed. Read the plan above and run again with its code."
             )
         print()
         execute(project, plan, args.wait)

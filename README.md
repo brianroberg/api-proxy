@@ -846,9 +846,11 @@ python3 scripts/rollout_protected_labels.py --undo
 
 - The ids given are the whole list. To protect a second label later, run it
   again with both ids; it replaces the line.
-- The dry run checks each id against the account's label list, with one
-  read-only request to Gmail made from inside the running container, and shows
-  the chosen labels only. It also runs `git fetch` in the checkout.
+- The dry run checks each id against the account's label list, which it reads
+  from Gmail from inside the running container, and shows the chosen labels.
+  The proxy's client may renew its stored token while doing so, as it does in
+  normal running. The dry run also runs `git fetch` in the checkout. It edits
+  no file in the compose project and touches no container.
 - An apply sets `PROTECTED_LABEL_IDS` where the service reads it (the env file,
   plus an entry in the compose file's `environment:` list when the service
   takes its variables one by one), updates the checkout, rebuilds the image,
