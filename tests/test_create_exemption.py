@@ -240,6 +240,27 @@ class TestEverythingElseStillWaits:
         mock_client.request.assert_not_awaited()
 
 
+class TestACalendarInBothLists:
+    @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+    def test_the_full_exemption_still_covers_every_write(
+        self, client, auth_headers, api_keys_file, token_file, tmp_path, gate, method
+    ):
+        """Listing a calendar for creates must not narrow a full exemption it already has."""
+        config = _config(api_keys_file, token_file, tmp_path)
+        config.approval_exempt_calendars = frozenset({CREATE_EXEMPT_ID})
+        mock_client, mock_handler = gate
+        url = f"/calendar/v3/calendars/{CREATE_EXEMPT_ID}/events"
+        if method != "post":
+            url += "/evt900001"
+        kwargs = {} if method == "delete" else {"json": EVENT_BODY}
+
+        response = getattr(client, method)(url, headers=auth_headers, **kwargs)
+
+        assert response.status_code == 200
+        mock_handler.confirm.assert_not_awaited()
+        assert _methods_sent(mock_client)[-1] == method.upper()
+
+
 class TestNoRecordNoExemption:
     def test_without_a_create_log_the_listed_calendar_still_queues(
         self, client, auth_headers, api_keys_file, token_file, tmp_path, gate

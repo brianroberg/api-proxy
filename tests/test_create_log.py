@@ -381,12 +381,15 @@ class TestEveryCreateIsRecorded:
 
 
 class TestWhatIsNotACreate:
-    def test_a_rejected_create_writes_nothing(
-        self, client, auth_headers, api_keys_file, token_file, log_path, backend
+    @pytest.mark.parametrize(
+        "outcome", [ConfirmationOutcome.REJECTED, ConfirmationOutcome.EXPIRED], ids=lambda o: o.name
+    )
+    def test_a_create_stopped_at_the_gate_writes_nothing(
+        self, client, auth_headers, api_keys_file, token_file, log_path, backend, outcome
     ):
         _config(api_keys_file, token_file, log_path)
         mock_client, mock_handler = backend
-        mock_handler.confirm.return_value = ConfirmationOutcome.REJECTED
+        mock_handler.confirm.return_value = outcome
 
         response = _create(client, auth_headers, calendar_id=UNLISTED)
 
