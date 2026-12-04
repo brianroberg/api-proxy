@@ -57,6 +57,10 @@ class Config:
     # PROTECTED_LABEL_IDS or --protected-label-ids; matched by id, never by
     # name (gmail/protected_labels.py). Empty = nothing is protected.
     protected_label_ids: frozenset[str] = frozenset()
+    # True when PROTECTED_LABEL_IDS held an entry that is not a label id. The
+    # label it was meant for cannot be protected, so every request that adds a
+    # label is refused until the setting is fixed (removals still work).
+    protected_labels_misconfigured: bool = False
 
     # Calendars whose event writes (create/update/patch/delete) bypass the
     # approval queue. Matched by exact string equality against the decoded

@@ -465,13 +465,17 @@ def _check_approval_password(encoded: str | None) -> None:
         )
 
 
-def _usable_protected_label_ids(raw: str | None) -> frozenset[str]:
+def _protected_label_settings(raw: str | None) -> tuple[frozenset[str], bool]:
     """
-    The protected label ids to enforce, with what startup says about them.
+    The protected label ids to enforce and whether the setting is misconfigured,
+    with what startup says about both.
 
     An entry that is not of a label id's form (a label's name, most likely)
-    is reported as an ERROR and left out; the others are enforced. The ids in
-    force are listed in one INFO line, sorted, which is what a rollout checks.
+    cannot protect the label it was meant for. It is reported as an ERROR and
+    the setting counts as misconfigured, which makes the modify route refuse
+    every request that adds a label: the part this setting guards is shut and
+    the rest of the proxy runs. The usable ids are enforced as well and listed
+    in one INFO line, sorted, which is what a rollout checks.
     """
     ids = parse_protected_label_ids(raw)
     bad = unusable_ids(ids)
@@ -479,8 +483,8 @@ def _usable_protected_label_ids(raw: str | None) -> frozenset[str]:
         logger.error(
             f"{PROTECTED_LABELS_ENV} has entries that are not Gmail label ids: "
             f"{', '.join(bad)}. A label is protected by its id (Label_…), not its "
-            "name, so the labels those entries were meant for are not protected "
-            "until this is fixed and the proxy restarted"
+            "name. Until this is fixed and the proxy restarted, every request "
+            "that adds a label is refused"
         )
     usable = frozenset(ids - set(bad))
     if usable:
@@ -488,7 +492,7 @@ def _usable_protected_label_ids(raw: str | None) -> frozenset[str]:
             "Protected Gmail labels (cannot be added through the proxy): "
             + ", ".join(sorted(usable))
         )
-    return usable
+    return usable, bool(bad)
 
 
 def main() -> int:
@@ -509,6 +513,8 @@ def main() -> int:
         confirmation_mode = ConfirmationMode.MODIFY
 
     # Create and set configuration
+    protected_ids, protected_misconfigured = _protected_label_settings(args.protected_label_ids)
+
     config = Config(
         host=args.host,
         port=args.port,
@@ -517,7 +523,8 @@ def main() -> int:
         confirmation_mode=confirmation_mode,
         confirmation_timeout=args.confirmation_timeout if args.confirmation_timeout > 0 else None,
         web_confirmation=args.web_confirm,
-        protected_label_ids=_usable_protected_label_ids(args.protected_label_ids),
+        protected_label_ids=protected_ids,
+        protected_labels_misconfigured=protected_misconfigured,
         ntfy_url=args.ntfy_url,
         external_base_url=args.external_base_url,
         approval_exempt_calendars=parse_exempt_calendars(args.approval_exempt_calendars),

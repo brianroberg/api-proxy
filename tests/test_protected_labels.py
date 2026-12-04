@@ -285,6 +285,76 @@ class TestWhatStaysAllowed:
         assert response.status_code == 400
 
 
+class TestAMisconfiguredSettingShutsLabelAdds:
+    """An entry that is not a label id cannot protect the label it was meant
+    for. Until it is fixed the proxy refuses to add any label, in every mode."""
+
+    def _misconfigured(self, api_keys_file, token_file, mode=ConfirmationMode.MODIFY):
+        config = _config(api_keys_file, token_file, mode=mode)
+        config.protected_labels_misconfigured = True
+
+    @pytest.mark.parametrize("mode", ALL_MODES, ids=lambda m: m.value)
+    def test_adding_any_label_is_refused_with_503(
+        self, client, auth_headers, api_keys_file, token_file, gmail, mode
+    ):
+        self._misconfigured(api_keys_file, token_file, mode)
+        mock_client, mock_handler = gmail
+
+        response = client.post(
+            MODIFY_URL, json={"addLabelIds": [ORDINARY_LABEL]}, headers=auth_headers
+        )
+
+        assert response.status_code == 503
+        body = response.json()
+        assert body["error"] == "proxy_error"
+        assert "PROTECTED_LABEL_IDS" in body["message"]
+        mock_client.request.assert_not_awaited()
+        mock_handler.confirm.assert_not_awaited()
+
+    def test_a_protected_id_still_gets_the_policy_refusal(
+        self, client, auth_headers, api_keys_file, token_file, gmail
+    ):
+        self._misconfigured(api_keys_file, token_file)
+
+        response = client.post(MODIFY_URL, json={"addLabelIds": [READ_LABEL]}, headers=auth_headers)
+
+        assert response.status_code == 403
+
+    def test_removing_labels_still_works(
+        self, client, auth_headers, api_keys_file, token_file, gmail
+    ):
+        self._misconfigured(api_keys_file, token_file)
+        mock_client, _ = gmail
+
+        response = client.post(
+            MODIFY_URL, json={"removeLabelIds": ["UNREAD", READ_LABEL]}, headers=auth_headers
+        )
+
+        assert response.status_code == 200
+        mock_client.request.assert_awaited()
+
+
+class TestTheAllowlistOfGmailWrites:
+    def test_the_gmail_routes_that_write_are_exactly_these(self):
+        """The protected-label check lives in message modify because that is
+        the one allowed route whose request can name a label to add. This
+        fails when a Gmail write route is added or changed, which is the
+        moment to decide whether the new route needs the check too."""
+        writes = {
+            (method, pattern)
+            for method, pattern in main_mod.ALLOWED_OPERATIONS
+            if pattern.startswith("/gmail/") and method != "GET"
+        }
+        assert writes == {
+            ("POST", "/gmail/v1/users/{user_id}/messages/{message_id}/modify"),
+            ("POST", "/gmail/v1/users/{user_id}/messages/{message_id}/trash"),
+            ("POST", "/gmail/v1/users/{user_id}/messages/{message_id}/untrash"),
+            ("POST", "/gmail/v1/users/{user_id}/drafts"),
+            ("PUT", "/gmail/v1/users/{user_id}/drafts/{draft_id}"),
+            ("DELETE", "/gmail/v1/users/{user_id}/drafts/{draft_id}"),
+        }
+
+
 class TestNoOtherRouteAddsLabels:
     """modify is the one allowed route that can put a label on a message. These
     pin that: if one of them is ever allowed, it needs the same check."""
@@ -424,9 +494,7 @@ class TestStartup:
         assert not any("rotected" in m for m in _messages(caplog, logging.INFO))
         assert _messages(caplog, logging.ERROR) == []
 
-    def test_an_entry_that_is_not_an_id_is_an_error_and_the_rest_still_protect(
-        self, run_main, caplog
-    ):
+    def test_an_entry_that_is_not_an_id_is_an_error_and_shuts_label_adds(self, run_main, caplog):
         with caplog.at_level(logging.INFO, logger="api_proxy.main"):
             run_main("--protected-label-ids", f"assistant/relay-ok,{READ_LABEL}")
 
@@ -434,13 +502,20 @@ class TestStartup:
         assert len(errors) == 1
         assert "PROTECTED_LABEL_IDS" in errors[0]
         assert "assistant/relay-ok" in errors[0]
-        assert "not protected" in errors[0]
-        # Only the usable id is in force, and only it is listed.
+        assert "every request that adds a label is refused" in errors[0]
+        # The proxy cannot tell which label the bad entry was meant for, so it
+        # shuts the part the setting guards: adding labels.
+        assert get_config().protected_labels_misconfigured is True
+        # The usable id is still in force, and only it is listed.
         assert get_config().protected_label_ids == frozenset({READ_LABEL})
         listed = [m for m in _messages(caplog, logging.INFO) if "Protected Gmail labels" in m]
         assert listed == [
             f"Protected Gmail labels (cannot be added through the proxy): {READ_LABEL}"
         ]
+
+    def test_usable_ids_do_not_shut_anything(self, run_main):
+        run_main("--protected-label-ids", READ_LABEL)
+        assert get_config().protected_labels_misconfigured is False
 
 
 class TestHealth:
