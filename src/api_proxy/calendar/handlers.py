@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from api_proxy.auth import verify_api_key
 from api_proxy.calendar.client import get_calendar_client
+from api_proxy.calendar.create_log import CreateRecord
 from api_proxy.calendar.models import EventRequest, RespondRequest
 from api_proxy.config import get_config
 from api_proxy.confirmation import (
@@ -556,6 +557,57 @@ async def get_event(
 # =============================================================================
 
 
+def _begin_create_record(
+    request: Request, calendar_id: str, body: EventRequest, gate: str
+) -> CreateRecord:
+    """
+    Write the create log's intent line for a create that is about to be sent.
+
+    Returns the record to wrap the backend call in. With no create log
+    configured it returns a record that writes nothing.
+
+    If the line cannot be written, what happens depends on how the create got
+    here. One that skipped the gate through the create-only exemption is
+    refused with a 503 and never sent: that exemption is granted on the
+    condition that the create is recorded. Any other create (approved by the
+    operator, on a fully exempt calendar, or in a mode with no gate) goes
+    ahead unrecorded, as it would have before the log existed, and the
+    failure is logged as an ERROR. The title is never put in the ordinary log.
+    """
+    log_path = get_config().event_create_log
+    if log_path is None:
+        return CreateRecord.disabled()
+    try:
+        return CreateRecord.begin(
+            log_path,
+            calendar_id=calendar_id,
+            summary=body.summary,
+            start=_format_event_datetime(body.start),
+            end=_format_event_datetime(body.end),
+            recurring=bool(body.recurrence),
+            key_name=getattr(request.state, "api_key_name", "unknown"),
+            gate=gate,
+        )
+    except OSError as e:
+        refused = gate == GATE_EXEMPT_CREATE
+        logger.error(
+            f"Could not write to the event create log ({type(e).__name__}): "
+            f"calendar_id={calendar_id} gate={gate}; "
+            + ("the create was refused" if refused else "the create goes ahead unrecorded")
+        )
+        if refused:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "proxy_error",
+                    "message": "The event create log cannot be written, so this "
+                    "calendar's creates cannot skip approval. Nothing was sent "
+                    "to the calendar.",
+                },
+            ) from e
+        return CreateRecord.disabled()
+
+
 @router.post("/calendars/{calendar_id}/events")
 async def create_event(
     request: Request,
@@ -579,7 +631,7 @@ async def create_event(
     # Every event mutation is confirmed on the same footing as DELETE and
     # /respond (is_modify=True). sendUpdates only enriches the prompt when it
     # would send invitations; it no longer decides whether to confirm.
-    await handle_confirmation(
+    gate = await handle_confirmation(
         request,
         "POST",
         path,
@@ -593,6 +645,9 @@ async def create_event(
         is_create=True,
     )
 
+    # The intent line is on disk before anything goes to the backend.
+    create_record = _begin_create_record(request, calendar_id, body, gate)
+
     params = {}
     if sendUpdates is not None:
         params["sendUpdates"] = sendUpdates
@@ -601,12 +656,14 @@ async def create_event(
 
     client = get_calendar_client()
     try:
-        response = await client.request(
-            "POST",
-            path,
-            params=params or None,
-            json_body=body.model_dump(exclude_none=True),
-        )
+        with create_record:
+            response = await client.request(
+                "POST",
+                path,
+                params=params or None,
+                json_body=body.model_dump(exclude_none=True),
+            )
+            create_record.finish(response.status_code, _json_dict_or_none(response))
         return await forward_response(response)
     except RuntimeError as e:
         logger.error(f"Backend communication error: {e}")
