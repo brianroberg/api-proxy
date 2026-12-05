@@ -1000,6 +1000,16 @@ class TestWhenAnApplyGoesWrong:
         assert "Done:" not in done.stdout
         assert "has not appeared" in done.stderr
 
+    def test_a_failed_check_after_new_code_says_undo_keeps_that_code(self, host):
+        """The apply also moved the checkout and rebuilt the image. `--undo`
+        takes the setting out; it does not bring the old code back."""
+        code = host.plan_code()
+        host.set_state(old_image=True)
+        done = host.run("--apply", "--plan", code)
+        assert done.returncode == 1
+        assert "keeps that code" in done.stderr
+        assert host.upstream_head[:12] in done.stderr
+
     def test_a_startup_line_listing_other_ids_is_a_failure(self, host):
         code = host.plan_code()
         host.set_state(extra_ids=[OTHER_ID])

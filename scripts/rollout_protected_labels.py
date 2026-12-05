@@ -1199,6 +1199,14 @@ def execute(project: Project, plan: dict, wait: float) -> None:
             + "\n"
             + failure_advice(plan["mode"])
             + " The files stay as this run left them."
+            + (
+                f" This run also moved the checkout to {plan['git']['target'][:12]} and "
+                "rebuilt the image: `--undo` takes the setting out but keeps that code. If "
+                "the fault is in the new code, the old code has to be checked out and built "
+                "by hand."
+                if "fast-forward" in plan["steps"]
+                else ""
+            )
         )
     print(
         "Done: "
