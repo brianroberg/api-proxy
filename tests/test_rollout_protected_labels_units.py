@@ -4,7 +4,10 @@ Synthetic values only.
 """
 
 import importlib.util
+import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -67,3 +70,51 @@ class TestWhatAFailedCommandPrints:
         with pytest.raises(rollout.Stop) as stop:
             rollout.run(["git", "status"])
         assert "not a git repository" in str(stop.value)
+
+
+class _Project:
+    service = "api-proxy"
+    directory = Path("/x")
+
+    def __init__(self, error):
+        self.error = error
+
+    def resolved(self):
+        raise self.error
+
+    def compose(self, *args):
+        return ["docker", "compose", *args]
+
+
+class TestAStoppedApplyPutsTheFilesBack:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ValueError("bad json"),
+            KeyError("services"),
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "x"),
+        ],
+    )
+    def test_an_error_nobody_expected_after_the_edit_still_puts_the_file_back(
+        self, tmp_path, error
+    ):
+        env = tmp_path / ".env"
+        env.write_text("OTHER=1\n")
+        plan = {
+            "mode": "apply",
+            "value": ID,
+            "service": "api-proxy",
+            "steps": ["recreate"],
+            "edits": [{"file": str(env), "kind": "append"}],
+        }
+        with pytest.raises(type(error)):
+            rollout.execute(_Project(error), plan, 0)
+        assert env.read_text() == "OTHER=1\n"
+
+    def test_a_further_interrupt_waits_while_the_files_are_put_back(self):
+        before = signal.getsignal(signal.SIGINT)
+        with rollout.signals_held():
+            os.kill(os.getpid(), signal.SIGINT)
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.05)
+        assert signal.getsignal(signal.SIGINT) is before
