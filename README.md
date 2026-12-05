@@ -855,7 +855,8 @@ python3 scripts/rollout_protected_labels.py --undo
   from Gmail from inside the running container, and shows the chosen labels.
   The proxy's client may renew its stored token while doing so, as it does in
   normal running. The dry run also runs `git fetch` in the checkout. It edits
-  no file in the compose project and touches no container.
+  no file in the compose project and starts, stops or recreates no container
+  (it runs the label lookup inside the running one).
 - An apply sets `PROTECTED_LABEL_IDS` where the service reads it (the env file,
   plus an entry in the compose file's `environment:` list when the service
   takes its variables one by one), updates the checkout, rebuilds the image,

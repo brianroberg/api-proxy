@@ -739,7 +739,12 @@ def git_state(context: Path) -> dict:
 
 
 def look_up_labels(project: Project) -> list:
-    """Gmail's label list, asked for from inside the running container (read-only)."""
+    """
+    Gmail's label list, asked for from inside the running container.
+
+    A read as far as Gmail goes; the proxy's client may rewrite the stored
+    token file on the way.
+    """
     code, out, err = run(
         project.compose(
             "exec",
