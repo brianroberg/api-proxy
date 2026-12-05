@@ -801,17 +801,18 @@ PROTECTED_LABEL_IDS="Label_900000000000000001,Label_900000000000000002" uv run a
   label change. Removing only takes the permission away.
 - **Labels are matched by id, not by name.** An id (`Label_…`) stays the same
   when the label is renamed, and another label given the same name does not
-  get it. Ids are compared without regard to letter case. Find a label's id
+  get it. Ids are compared without regard to letter case or to leading zeros
+  in the number. Find a label's id
   with `GET /gmail/v1/users/me/labels`, or let
   `scripts/rollout_protected_labels.py --label-name NAME` look it up.
-- **An entry that is not of an id's form** (a label's name with a space or a
-  `/` in it, say) cannot protect the label it was meant for. The proxy logs an
+- **An entry must be the id of a label made by hand:** `Label_` and a number.
+  Anything else (a label's name such as `relay-ok`, or one of Gmail's own
+  labels such as `INBOX`) is not taken. The proxy logs an
   ERROR at startup naming it and, until the setting is fixed and the proxy
   restarted, refuses with `503` every request that adds a label. Removing
   labels still works, and the usable ids stay protected.
-- **The proxy does not check that an id exists in Gmail.** A string of letters,
-  digits, `_` and `-` that is not a real label's id is accepted and listed, and
-  protects nothing. `scripts/rollout_protected_labels.py` checks each id
+- **The proxy does not check that an id exists in Gmail.** A `Label_<number>`
+  that is not a real label's id is accepted and listed, and protects nothing. `scripts/rollout_protected_labels.py` checks each id
   against the account's labels before it changes anything.
 - **How to tell it is on:** at startup the proxy logs one line,
   `Protected Gmail labels (cannot be added through the proxy): <ids>`, and

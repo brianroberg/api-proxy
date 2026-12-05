@@ -47,8 +47,19 @@ class TestParsing:
 
 
 class TestUnusableEntries:
-    def test_ids_of_gmails_form_are_usable(self):
-        assert protected_labels.unusable_ids({READ_LABEL, "STARRED", "CATEGORY_SOCIAL"}) == []
+    def test_ids_of_a_hand_made_labels_form_are_usable(self):
+        assert protected_labels.unusable_ids({READ_LABEL, REPLY_LABEL.lower()}) == []
+
+    @pytest.mark.parametrize(
+        "entry",
+        ["relay-ok", "RelayOK", "INBOX", "TRASH", "STARRED", "Label_", "Label_0900001", "Label_x1"],
+    )
+    def test_only_the_id_of_a_hand_made_label_is_usable(self, entry):
+        """A label's name can look like an id (`relay-ok`), and would be
+        accepted, listed and protect nothing. Only `Label_<number>`, the form of
+        the labels people make, is taken; Gmail's own labels (INBOX, TRASH) are
+        not what this setting is for, and other routes add them."""
+        assert protected_labels.unusable_ids({READ_LABEL, entry}) == [entry]
 
     @pytest.mark.parametrize(
         "entry",
@@ -81,6 +92,15 @@ class TestWhichAddsAreProtected:
         assert protected_labels.protected_among([READ_LABEL.upper()], protected) == [
             READ_LABEL.upper()
         ]
+
+    @pytest.mark.parametrize(
+        "spelling",
+        ["Label_0900000000000000001", "label_000900000000000000001", "LABEL_0900000000000000001"],
+    )
+    def test_another_spelling_of_the_same_number_does_not_get_around_it(self, spelling):
+        """Whether Gmail reads `Label_0<n>` as `Label_<n>` is not documented;
+        the refusal must not depend on it."""
+        assert protected_labels.protected_among([spelling], frozenset({READ_LABEL})) == [spelling]
 
     @pytest.mark.parametrize("near", [READ_LABEL + "0", READ_LABEL[:-1], "x" + READ_LABEL])
     def test_a_different_id_that_only_resembles_one_is_not_protected(self, near):

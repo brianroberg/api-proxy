@@ -17,16 +17,26 @@ import string
 
 PROTECTED_LABELS_ENV = "PROTECTED_LABEL_IDS"
 
-# The form a label id must have to pass ``validate_resource_id`` in
-# gmail/handlers.py. An entry of any other form could never equal an id in a
-# request that got as far as the protection check.
-_ID_FORM = re.compile(r"^[a-zA-Z0-9_-]+\Z")
+# The form of the id Gmail gives a label a person makes: ``Label_`` and a
+# number. Only that form is taken as an entry. A label's name can pass for a
+# looser form (``relay-ok``), and Gmail's own labels (INBOX, TRASH) are not
+# what the setting is for. Every id of this form passes
+# ``validate_resource_id`` in gmail/handlers.py, so it can reach the check.
+_ID_FORM = re.compile(r"^label_[1-9][0-9]*\Z", re.IGNORECASE | re.ASCII)
+_NUMBERED = re.compile(r"^label_([0-9]+)\Z", re.IGNORECASE | re.ASCII)
 
 _ASCII_UPPER = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
 
 
 def _fold(label_id: str) -> str:
-    """ASCII-uppercase, for comparison. Ids that reach a comparison are ASCII."""
+    """
+    What two spellings of one label id have in common, for comparison:
+    ``Label_`` in any letter case with the same number, leading zeros or not.
+    Anything else is compared ASCII-uppercased.
+    """
+    numbered = _NUMBERED.match(label_id)
+    if numbered:
+        return f"LABEL_{int(numbered.group(1))}"
     return label_id.translate(_ASCII_UPPER)
 
 
@@ -46,8 +56,9 @@ def unusable_ids(ids) -> list[str]:
     The configured entries that are not of a label id's form, sorted.
 
     The likely cause is a label's name where its id belongs. Such an entry
-    protects nothing, so startup reports it as an error instead of carrying it
-    silently.
+    would protect nothing, so startup reports it as an error instead of
+    carrying it silently. A name made only of digits after ``Label_`` is the
+    one kind this cannot tell from an id.
     """
     return sorted(entry for entry in ids if not _ID_FORM.match(entry))
 
@@ -56,10 +67,11 @@ def protected_among(add_ids: list[str] | None, protected: frozenset[str]) -> lis
     """
     The ids in ``add_ids`` that are protected, as the caller wrote them.
 
-    Compared without regard to ASCII letter case. Whether Gmail itself reads a
-    label id case-insensitively is not documented, and refusing a little too
-    much is the safe side: the only thing lost is the ability to add a label
-    whose id differs from a protected one in case alone.
+    Compared without regard to ASCII letter case or to leading zeros in the
+    number. Whether Gmail itself reads a label id that loosely is not
+    documented, and refusing a little too much is the safe side: the only
+    thing lost is the ability to add a label whose id differs from a protected
+    one in those ways alone.
     """
     if not add_ids or not protected:
         return []
