@@ -925,8 +925,9 @@ without any exemption. Each create writes two lines joined by `create_id`:
   may exist** even though no id came back, so look for it on the calendar by
   the title and times in the `intent` line). `error` names the kind of failure.
 - An `intent` line with no `result` line after it means the proxy stopped in
-  between, or the line was written but could not be flushed to disk (that
-  create was refused with `503` and not sent); treat it as `unknown`.
+  between, or the line was written but could not be flushed to disk. In that
+  second case a create with `gate: exempt_create` was refused with `503` and
+  not sent, and a create with any other gate went ahead. Treat it as `unknown`.
 - A request rejected or expired at the gate, or refused for attendees, writes
   nothing.
 - The file holds event titles and times, which the ordinary log does not. It
