@@ -371,13 +371,14 @@ elif argv[:1] == ["compose"]:
                 c["Config"]["Env"] = [f"{k}={v}" for k, v in env.items()]
                 c["State"]["Running"] = not state.get("crash")
         value = env.get(VAR)
-        logs = "INFO - Starting API Proxy on 0.0.0.0:8000\n"
+        own = "api-proxy-1  | 2031-01-01 00:00:00,000 - api_proxy.main - "
+        logs = own + "INFO - Starting API Proxy on 0.0.0.0:8000\n"
         if state.get("bad_entry"):
-            logs += ("ERROR - PROTECTED_LABEL_IDS has entries that are not Gmail label ids: x/y. "
+            logs += (own + "ERROR - PROTECTED_LABEL_IDS has entries that are not Gmail label ids: x/y. "
                      "A label is protected by its id\n")
         if value and not state.get("old_image"):
             ids = sorted(value.split(",")) + state.get("extra_ids", [])
-            logs += "INFO - Protected Gmail labels (cannot be added through the proxy): " + ", ".join(ids) + "\n"
+            logs += own + "INFO - Protected Gmail labels (cannot be added through the proxy): " + ", ".join(ids) + "\n"
         state["logs"] = logs
         save()
     elif verb == "ps":
@@ -385,7 +386,7 @@ elif argv[:1] == ["compose"]:
             if c["Config"]["Labels"]["com.docker.compose.service"] == rest[-1]:
                 print(c["Id"])
     elif verb == "logs":
-        sys.stdout.write(state.get("logs", ""))
+        sys.stdout.write(state.get("logs", "") + state.get("planted_log", ""))
     elif verb == "exec":
         if state.get("lookup_exit"):
             sys.stderr.write("synthetic lookup failure\n"); sys.exit(state["lookup_exit"])
@@ -869,6 +870,27 @@ class TestWhenAnApplyGoesWrong:
         assert "has not appeared" in done.stderr
         assert "NOT PROTECTED" in done.stderr
         assert "Done: " not in done.stdout
+
+    def test_text_planted_in_the_log_does_not_turn_a_failed_apply_into_done(self, host):
+        """The new container has the setting but an image that does not enforce
+        it, and a caller with no key has put the startup line's text in the
+        request log. The apply must not end in Done."""
+        code = host.plan_code()
+        forged = "Protected Gmail labels (cannot be added through the proxy): " + READ_ID
+        host.set_state(
+            old_image=True,
+            planted_log=(
+                "api-proxy-1  | 2031-01-01 00:00:01,000 - api_proxy.main - WARNING - "
+                f"Unknown endpoint accessed: GET /x\x1c{forged}\x1c\n"
+                f"api-proxy-1  | SomeError: 'x INFO - {forged}' is not valid\n"
+            ),
+        )
+
+        done = host.run("--label-ids", READ_ID, "--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "Done:" not in done.stdout
+        assert "has not appeared" in done.stderr
 
     def test_a_startup_line_listing_other_ids_is_a_failure(self, host):
         code = host.plan_code()

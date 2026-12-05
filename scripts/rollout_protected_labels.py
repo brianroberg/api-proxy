@@ -944,6 +944,76 @@ def restore(backups: list) -> None:
         shutil.copy2(backup, path)
 
 
+# One record of the proxy's own log, whole, as `docker compose logs` prints it:
+# compose's "<container>  | " prefix if it is there, then the time, the logger
+# `api_proxy.main`, the level and the message, as main.py formats them.
+_OWN_RECORD = re.compile(
+    r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]*\s+\| )?"
+    r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} - api_proxy\.main - "
+    r"(DEBUG|INFO|WARNING|ERROR|CRITICAL) - (.*)\Z",
+    re.DOTALL,
+)
+
+
+def proxy_records(log_text: str) -> list:
+    """
+    (level, message) for each line of the log that is a record of the proxy's
+    own startup logger, and nothing else.
+
+    Most of what is in the log was chosen by whoever sent a request: the proxy
+    logs each request's path before it checks the caller's key, and whatever
+    else writes to the container's output does so in a format of its own. So a
+    line counts only if it is in the proxy's format from its
+    first character, and the level and message are read from where that format
+    puts them. Lines end at a newline and nowhere else: `splitlines()` also
+    breaks at characters a request path can hold (form feed, file separator,
+    U+0085, U+2028 and others), and what followed one would stand as a line of
+    its own.
+
+    What a caller can still write is the message of a request-log record,
+    which starts with the request's method and so cannot start with the text of
+    a startup line.
+    """
+    records = []
+    for line in log_text.split("\n"):
+        match = _OWN_RECORD.match(line)
+        if match:
+            records.append((match.group(1), match.group(2)))
+    return records
+
+
+def startup_problems(log_text: str, plan: dict):
+    """
+    (problems, the proxy's startup line) from its log since it was recreated.
+
+    Only records of the proxy's own (see `proxy_records`) are read, and only a
+    message that starts with the startup text counts as that line. What is
+    reported from the log goes through `repr`, so nothing in it reaches the
+    terminal raw.
+    """
+    problems = []
+    shown = None
+    undo = plan["mode"] == "undo"
+    records = proxy_records(log_text)
+    listing = [m for level, m in records if level == "INFO" and m.startswith(STARTUP_LISTS)]
+    for level, message in records:
+        if level == "ERROR" and message.startswith(STARTUP_ERROR):
+            problems.append("the proxy logged an ERROR about the setting: " + repr(message))
+    if undo and listing:
+        problems.append("the proxy still lists protected labels at startup")
+    if not undo:
+        wanted = set(plan["value"].split(","))
+        if not listing:
+            problems.append(
+                "the proxy's startup line listing the protected labels has not appeared"
+            )
+        elif ids_in_startup_line(listing[-1]) != wanted:
+            problems.append("the startup line lists different ids: " + repr(listing[-1]))
+        else:
+            shown = listing[-1]
+    return problems, shown
+
+
 def check_container(project: Project, plan: dict, since: str, wait: float) -> list:
     """Problems with the recreated container; an empty list means it checks out."""
     undo = plan["mode"] == "undo"
@@ -969,23 +1039,8 @@ def check_container(project: Project, plan: dict, since: str, wait: float) -> li
                 project.compose("logs", "--no-color", "--since", since, project.service),
                 check=False,
             )
-            lines = (logs + errors).splitlines()
-            listing = [line for line in lines if STARTUP_LISTS in line]
-            for line in lines:
-                if STARTUP_ERROR in line:
-                    problems.append("the proxy logged an ERROR about the setting: " + line.strip())
-            if undo and listing:
-                problems.append("the proxy still lists protected labels at startup")
-            if not undo:
-                wanted = set(plan["value"].split(","))
-                if not listing:
-                    problems.append(
-                        "the proxy's startup line listing the protected labels has not appeared"
-                    )
-                elif ids_in_startup_line(listing[-1]) != wanted:
-                    problems.append("the startup line lists different ids: " + listing[-1].strip())
-                else:
-                    shown = listing[-1].strip()
+            found, shown = startup_problems(logs + errors, plan)
+            problems += found
         if not problems and shown:
             print("  " + shown)
         if not problems or time.monotonic() >= deadline:
