@@ -49,6 +49,23 @@ STARTUP = "Protected Gmail labels (cannot be added through the proxy): "
 # =============================================================================
 
 
+class TestTheIdFormIsTheProxys:
+    """The script cannot import the proxy on the Docker host, so it carries its
+    own copy of the form an entry must have. They must not drift apart: an id
+    the script wrote and the proxy would not take shuts every label add."""
+
+    def test_the_script_takes_exactly_what_the_proxy_takes(self):
+        from api_proxy.gmail import protected_labels
+
+        assert rollout._LABEL_ID.pattern == protected_labels._ID_FORM.pattern
+        assert rollout._LABEL_ID.flags == protected_labels._ID_FORM.flags
+
+    @pytest.mark.parametrize("value", ["relay-ok", "INBOX", "Label_0900001", "Label_"])
+    def test_what_the_proxy_would_call_unusable_is_refused(self, value):
+        with pytest.raises(rollout.Stop):
+            rollout.parse_ids(value)
+
+
 class TestLabelIdsArgument:
     def test_ids_are_split_trimmed_and_deduplicated(self):
         assert rollout.parse_ids(f" {REPLY_ID},{READ_ID} ,{READ_ID}") == [REPLY_ID, READ_ID]

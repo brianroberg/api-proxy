@@ -69,8 +69,9 @@ DEFAULT_TOKEN_FILE = "/app/credentials/token.json"
 # is tried first.
 SIBLING_VARS = ("APPROVAL_EXEMPT_CALENDARS", "APPROVAL_PASSWORD_HASH", "NTFY_TOKEN")
 
-# A label id, in the form the proxy accepts (gmail/protected_labels.py).
-_LABEL_ID = re.compile(r"^[a-zA-Z0-9_-]+\Z")
+# A label id, in the form the proxy takes as an entry (gmail/protected_labels.py):
+# the id of a label made by hand. A test keeps the two the same.
+_LABEL_ID = re.compile(r"^label_[1-9][0-9]*\Z", re.IGNORECASE | re.ASCII)
 
 HOW_TO_MAKE_A_LABEL = (
     "Create the label in Gmail by hand first if it does not exist yet (Gmail on the web: "
@@ -119,7 +120,7 @@ def parse_ids(value) -> list:
         part = part.strip()
         if not _LABEL_ID.match(part):
             raise Stop(
-                f"--label-ids takes Gmail label ids (letters, digits, _ and -) separated by "
+                f"--label-ids takes the ids of labels made by hand (Label_ and a number) separated by "
                 f"commas; {part!r} is not one. To give a label by its name use --label-name. "
                 "Nothing was changed."
             )
