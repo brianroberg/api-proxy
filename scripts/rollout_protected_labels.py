@@ -53,6 +53,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -935,11 +936,35 @@ def apply_edits(plan: dict, stamp: str, backups: list) -> None:
         elif edit["kind"] == "remove":
             new = remove_env_lines(text, VAR)
         else:
-            new = insert_environment_entry(text, plan["service"], VAR)[0]
+            inserted = insert_environment_entry(text, plan["service"], VAR)
+            if inserted is None:
+                raise Stop(
+                    f"{path} changed between working out the plan and editing it. "
+                    "Run the dry run again."
+                )
+            new = inserted[0]
         # Written in place so the file keeps its owner and mode.
         with open(path, "w") as handle:
             handle.write(new)
         print(f"Edited {path} (copy of the old file: {backups[-1][1]})")
+
+
+class signals_held:
+    """Ignore Ctrl-C, hang-up and terminate for the length of a `with` block."""
+
+    NAMES = ("SIGINT", "SIGHUP", "SIGTERM")
+
+    def __enter__(self):
+        self.old = {}
+        for name in self.NAMES:
+            if hasattr(signal, name):
+                number = getattr(signal, name)
+                self.old[number] = signal.signal(number, signal.SIG_IGN)
+
+    def __exit__(self, *exc):
+        for number, handler in self.old.items():
+            signal.signal(number, handler)
+        return False
 
 
 def restore(backups: list) -> None:
@@ -1068,6 +1093,7 @@ def execute(project: Project, plan: dict, wait: float) -> None:
     stamp = _utc_now().strftime("%Y%m%dT%H%M%SZ")
     service = project.service
     backups = []
+    moved = None
     try:
         apply_edits(plan, stamp, backups)
         got = (project.resolved()["services"][service].get("environment") or {}).get(VAR)
@@ -1082,20 +1108,52 @@ def execute(project: Project, plan: dict, wait: float) -> None:
         if "fast-forward" in plan["steps"]:
             git = plan["git"]
             run(["git", "-C", git["top"], "merge", "--ff-only", "--quiet", git["target"]])
+            moved = git
             print(f"Checkout at {git['target'][:12]}.")
             print(f"Building the {service} image…")
             run(project.compose("build", service))
-    except (Stop, OSError):
-        restore(backups)
+    except BaseException as error:
+        # Whatever stopped it (a failed step, Ctrl-C, a hang-up, a bug): the
+        # setting must not stay in the files for a later `up` to make live
+        # with none of the checks. A further signal waits until that is done.
+        with signals_held():
+            restore(backups)
         if backups:
             print("The edited files were put back. The running container was not touched.")
+        if moved:
+            print(
+                f"The checkout {moved['top']} stays at {moved['target'][:12]}: it was "
+                "fast-forwarded before this stopped, and an image may have been built from "
+                "it. Neither is in use until the service is next recreated."
+            )
+        if isinstance(error, KeyboardInterrupt):
+            raise Stop("Interrupted before the service was recreated.") from None
         raise
     since = _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"Recreating {service}…")
     # --force-recreate: compose may see no change in an env-file-only edit and
     # leave the old container, with the old setting, running.
-    run(project.compose("up", "-d", "--no-deps", "--force-recreate", service))
-    problems = check_container(project, plan, since, wait)
+    state_unknown = (
+        "The files stay as this run left them. The service may be running its old container, "
+        f"a new one or none: look with `docker compose ps {service}` in {project.directory}. "
+        f"If there is none, `docker compose up -d --no-deps {service}` there starts it from "
+        "the files as they are."
+    )
+    try:
+        code, _, _ = run(
+            project.compose("up", "-d", "--no-deps", "--force-recreate", service), check=False
+        )
+        if code != 0:
+            raise Stop(
+                f"`docker compose up` failed (exit {code}); run it by hand to see why.\n"
+                f"{failure_advice(plan['mode'])}\n{state_unknown}"
+            )
+        problems = check_container(project, plan, since, wait)
+    except KeyboardInterrupt:
+        raise Stop(
+            "Interrupted while the service was being recreated or checked.\n"
+            f"{failure_advice(plan['mode'])}\n{state_unknown}"
+        ) from None
     if problems:
         raise Stop(
             "The service was recreated but did not check out:\n  - "
@@ -1145,6 +1203,14 @@ def main(argv=None) -> int:
         help="Seconds to wait for the new container to check out (default: 60)",
     )
     args = parser.parse_args(argv)
+
+    def _interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    # A dropped SSH session or a kill is handled like Ctrl-C.
+    for name in ("SIGHUP", "SIGTERM"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _interrupt)
     try:
         ids = parse_ids(args.label_ids)
         labels = []
@@ -1225,6 +1291,13 @@ def main(argv=None) -> int:
         return 0
     except Stop as stop:
         print(f"\nSTOPPED: {stop}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print(
+            "\nSTOPPED: Interrupted. Nothing further was done; what this run did before "
+            "that is printed above.",
+            file=sys.stderr,
+        )
         return 1
     except OSError as error:
         print(

@@ -361,7 +361,13 @@ elif argv[:1] == ["compose"]:
             out = json.dumps(resolved)
         sys.stdout.write(out); sys.stderr.write(done.stderr); sys.exit(done.returncode)
     elif verb == "build":
+        if state.get("build_interrupts"):
+            import signal, time
+            os.kill(os.getppid(), getattr(signal, state["build_interrupts"]))
+            time.sleep(5)
         sys.exit(state.get("build_exit", 0))
+    elif verb == "up" and state.get("up_exit"):
+        sys.stderr.write("synthetic: up failed\n"); sys.exit(state["up_exit"])
     elif verb == "up":
         service = rest[-1]
         resolved = json.loads(real(head + ["config", "--format", "json"]).stdout)
@@ -881,6 +887,55 @@ class TestWhenAnApplyGoesWrong:
         assert host.env_text() == before_env
         assert not any("up" in call for call in host.changing_calls())
         assert "put back" in done.stdout
+
+    @pytest.mark.parametrize("signal_name", ["SIGINT", "SIGHUP", "SIGTERM"])
+    def test_an_interrupt_during_the_build_puts_the_files_back(self, host, signal_name):
+        """Ctrl-C, a dropped SSH session or a kill must not leave the setting
+        in the env file for the next routine `up -d` to make live unchecked."""
+        code = host.plan_code()
+        before_env = host.env_text()
+        host.set_state(build_interrupts=signal_name)
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert host.env_text() == before_env
+        assert "The edited files were put back" in done.stdout
+        assert "Interrupted" in done.stderr
+        assert "Traceback" not in done.stderr
+        assert not any("up" in call for call in host.changing_calls())
+
+    def test_a_failed_build_says_the_checkout_moved(self, host):
+        code = host.plan_code()
+        host.set_state(build_exit=1)
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert f"stays at {host.upstream_head[:12]}" in done.stdout
+
+    def test_a_failed_recreate_says_what_state_the_host_is_in(self, host):
+        code = host.plan_code()
+        host.set_state(up_exit=1)
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "The files stay as this run left them" in done.stderr
+        assert "docker compose ps" in done.stderr
+        assert "NOT PROTECTED" in done.stderr
+
+    def test_a_failed_recreate_during_an_undo_does_not_point_at_undo(self, host):
+        assert host.apply().returncode == 0
+        code = host.plan_code("--undo")
+        host.set_state(up_exit=1)
+
+        done = host.run("--undo", "--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "docker compose ps" in done.stderr
+        assert "`--undo` takes the setting out" not in done.stderr
+        assert "may still be refusing" in done.stderr
 
     def test_a_proxy_that_does_not_list_the_labels_is_a_failure(self, host):
         code = host.plan_code()
