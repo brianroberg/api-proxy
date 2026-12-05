@@ -526,13 +526,27 @@ class TestStartup:
         ]
         assert _messages(caplog, logging.ERROR) == []
 
-    def test_with_none_configured_startup_says_nothing_about_them(self, run_main, caplog):
+    def test_with_none_configured_startup_says_so(self, run_main, caplog):
+        """Silence was the only sign that nothing was protected, and a setting
+        lost on the way to the proxy looks the same as one never given."""
         with caplog.at_level(logging.INFO, logger="api_proxy.main"):
             run_main()
 
         assert get_config().protected_label_ids == frozenset()
-        assert not any("rotected" in m for m in _messages(caplog, logging.INFO))
+        said = [m for m in _messages(caplog, logging.INFO) if "rotected" in m]
+        assert said == ["No Gmail labels are protected (PROTECTED_LABEL_IDS is unset or blank)"]
         assert _messages(caplog, logging.ERROR) == []
+
+    def test_a_blank_flag_that_overrides_the_variable_is_a_warning(
+        self, run_main, caplog, monkeypatch
+    ):
+        with caplog.at_level(logging.INFO, logger="api_proxy.main"):
+            monkeypatch.setenv("PROTECTED_LABEL_IDS", READ_LABEL)
+            run_main("--protected-label-ids", "")
+
+        assert get_config().protected_label_ids == frozenset()
+        warnings = _messages(caplog, logging.WARNING)
+        assert any("--protected-label-ids" in m and "overrides" in m for m in warnings)
 
     def test_an_entry_that_is_not_an_id_is_an_error_and_shuts_label_adds(self, run_main, caplog):
         with caplog.at_level(logging.INFO, logger="api_proxy.main"):

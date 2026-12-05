@@ -823,7 +823,8 @@ PROTECTED_LABEL_IDS="Label_900000000000000001,Label_900000000000000002" uv run a
   unusable and label adds are being refused. Its `status` stays `ok`.
 - Each refused attempt is logged at WARNING with the message id, the label id
   and the API key's name.
-- Unset or blank, nothing is protected and nothing changes.
+- Unset or blank, nothing is protected, and startup logs
+  `No Gmail labels are protected (PROTECTED_LABEL_IDS is unset or blank)`.
 
 Message modify is the one allowed route whose request can name a label to add
 (`tests/test_protected_labels.py` pins the list of Gmail write routes).
@@ -1272,7 +1273,7 @@ uv run api-proxy [OPTIONS]
 |----------|-------------|
 | `API_KEYS_FILE` | Path to API keys file (alternative to `--api-keys-file`) |
 | `NTFY_TOKEN` | Bearer token for approval notifications via ntfy. Unset disables notifications. Never logged or echoed |
-| `PROTECTED_LABEL_IDS` | Comma-separated Gmail label ids that no caller may add through the proxy; matched by id (alternative to `--protected-label-ids`; the flag wins when both are set). Blank counts as unset. See [Protected Labels](#protected-labels) |
+| `PROTECTED_LABEL_IDS` | Comma-separated Gmail label ids that no caller may add through the proxy; matched by id (alternative to `--protected-label-ids`; the flag wins when both are set, a blank flag included: that protects nothing and logs a WARNING). Blank counts as unset. See [Protected Labels](#protected-labels) |
 | `APPROVAL_PASSWORD_HASH` | scrypt hash of the approval page's password, made with `api-proxy-approval-password`. Unset or malformed: the approval page answers 503 to everyone. Read from the environment only, never a flag. See [Logging In to the Approval Page](#logging-in-to-the-approval-page) |
 | `EXTERNAL_BASE_URL` | Externally reachable base URL for the dashboard deep link in approval notifications (alternative to `--external-base-url`; the flag wins when both are set). Blank counts as unset |
 | `APPROVAL_EXEMPT_CALENDARS` | Comma-separated calendar ids whose event writes (create/update/patch/delete) bypass the approval gate; exact-id match after URL decoding (alternative to `--approval-exempt-calendars`; the flag wins when both are set). Blank counts as unset — no exemptions. See [Approval-Exempt Calendars](#approval-exempt-calendars) |
@@ -1340,6 +1341,7 @@ The proxy logs:
 - Authentication failures (WARNING level)
 - Blocked operation attempts (WARNING level)
 - Refused attempts to add a protected label, with the message id, label id and key name (WARNING level)
+- Each label add refused while `PROTECTED_LABEL_IDS` is misconfigured, with the message id and key name (ERROR level, one line per request)
 - Confirmation decisions (INFO level)
 - Approval bypasses for exempt calendars, with the calendar id (INFO level)
 - Approval page logins, with the connecting address: succeeded (INFO), failed or throttled (WARNING)

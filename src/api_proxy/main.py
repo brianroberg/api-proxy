@@ -496,6 +496,8 @@ def _protected_label_settings(raw: str | None) -> tuple[frozenset[str], bool]:
             "Protected Gmail labels (cannot be added through the proxy): "
             + ", ".join(sorted(usable))
         )
+    if not ids:
+        logger.info(f"No Gmail labels are protected ({PROTECTED_LABELS_ENV} is unset or blank)")
     return usable, bool(bad)
 
 
@@ -517,6 +519,14 @@ def main() -> int:
         confirmation_mode = ConfirmationMode.MODIFY
 
     # Create and set configuration
+    if (
+        not (args.protected_label_ids or "").strip()
+        and os.environ.get(PROTECTED_LABELS_ENV, "").strip()
+    ):
+        logger.warning(
+            f"A blank --protected-label-ids overrides {PROTECTED_LABELS_ENV}, which is set: "
+            "the flag wins, so nothing is protected"
+        )
     protected_ids, protected_misconfigured = _protected_label_settings(args.protected_label_ids)
 
     config = Config(
