@@ -51,6 +51,11 @@ def parse_protected_label_ids(raw: str | None) -> frozenset[str]:
     return frozenset(part.strip() for part in raw.split(",") if part.strip())
 
 
+def count_labels(ids) -> int:
+    """How many labels the ids name: two spellings of one id are one label."""
+    return len({_fold(label_id) for label_id in ids})
+
+
 def unusable_ids(ids) -> list[str]:
     """
     The configured entries that are not of a label id's form, sorted.

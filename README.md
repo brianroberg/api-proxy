@@ -817,7 +817,10 @@ PROTECTED_LABEL_IDS="Label_900000000000000001,Label_900000000000000002" uv run a
 - **How to tell it is on:** at startup the proxy logs one line,
   `Protected Gmail labels (cannot be added through the proxy): <ids>`, and
   `/health` reports the count as `protected_labels`. A count of 0 where a
-  label should be protected means the setting did not reach the proxy.
+  label should be protected means the setting did not reach the proxy, or
+  that it did and every entry was unusable: `/health` then also has
+  `"protected_labels_misconfigured": true`, as it does whenever any entry is
+  unusable and label adds are being refused. Its `status` stays `ok`.
 - Each refused attempt is logged at WARNING with the message id, the label id
   and the API key's name.
 - Unset or blank, nothing is protected and nothing changes.

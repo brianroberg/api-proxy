@@ -27,6 +27,7 @@ from api_proxy.gmail.client import close_gmail_client
 from api_proxy.gmail.handlers import router as gmail_router
 from api_proxy.gmail.protected_labels import (
     PROTECTED_LABELS_ENV,
+    count_labels,
     parse_protected_label_ids,
     unusable_ids,
 )
@@ -312,11 +313,14 @@ async def validation_exception_handler(
 async def health_check():
     """Health check endpoint. No authentication required."""
     try:
-        protected = len(get_config().protected_label_ids)
+        config = get_config()
     except RuntimeError:
         # Asked before the configuration is set (not reachable through main()).
-        protected = 0
-    return HealthResponse(protected_labels=protected)
+        return HealthResponse()
+    return HealthResponse(
+        protected_labels=count_labels(config.protected_label_ids),
+        protected_labels_misconfigured=config.protected_labels_misconfigured,
+    )
 
 
 # Include API routes

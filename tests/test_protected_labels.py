@@ -550,3 +550,18 @@ class TestHealth:
     def test_health_reports_zero_when_none_are(self, client, api_keys_file, token_file):
         _config(api_keys_file, token_file, protected=())
         assert client.get("/health").json()["protected_labels"] == 0
+
+    def test_health_says_when_the_setting_is_misconfigured(self, client, api_keys_file, token_file):
+        """A bad entry shuts every label add. With only a count, /health read
+        the same as a proxy where the setting was never given."""
+        config = _config(api_keys_file, token_file, protected=())
+        assert client.get("/health").json()["protected_labels_misconfigured"] is False
+
+        config.protected_labels_misconfigured = True
+        body = client.get("/health").json()
+        assert body["protected_labels_misconfigured"] is True
+        assert body["protected_labels"] == 0
+
+    def test_health_counts_labels_not_spellings(self, client, api_keys_file, token_file):
+        _config(api_keys_file, token_file, protected=(READ_LABEL, READ_LABEL.lower()))
+        assert client.get("/health").json()["protected_labels"] == 1

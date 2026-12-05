@@ -10,8 +10,11 @@ class HealthResponse(BaseModel):
     version: str = "0.1.1"
     # How many Gmail label ids are protected (PROTECTED_LABEL_IDS). A count,
     # not the ids: this endpoint needs no authentication. 0 when the setting
-    # is unset, which is how a deployment that lost the setting shows up.
+    # is unset, and also when its only entries are unusable.
     protected_labels: int = 0
+    # True when the setting has an entry that is not a label id. Every request
+    # that adds a label is then refused until it is fixed (see the startup log).
+    protected_labels_misconfigured: bool = False
 
 
 class ErrorResponse(BaseModel):
