@@ -248,6 +248,26 @@ class TestAddingAProtectedLabelIsRefused:
         assert READ_LABEL in warnings[0]
         assert "test-key" in warnings[0]
 
+    @pytest.mark.parametrize("field", ["addLabelIds", "removeLabelIds"])
+    def test_a_malformed_id_beside_it_does_not_hide_the_attempt(
+        self, field, client, auth_headers, api_keys_file, token_file, gmail, caplog
+    ):
+        """The attempt used to be answered as a malformed request (400) with no
+        warning, so trying a protected label could be done without a trace."""
+        _config(api_keys_file, token_file)
+        body = {"addLabelIds": [READ_LABEL]}
+        body[field] = body.get(field, []) + ["bad/id\nplanted"]
+
+        with caplog.at_level(logging.WARNING, logger="api_proxy.gmail.handlers"):
+            response = client.post(MODIFY_URL, json=body, headers=auth_headers)
+
+        assert response.status_code == 403
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1 and READ_LABEL in warnings[0]
+        # Only the protected id is repeated, never the malformed one.
+        assert "planted" not in warnings[0] and "planted" not in response.text
+        gmail[0].request.assert_not_awaited()
+
 
 class TestWhatStaysAllowed:
     @pytest.mark.parametrize("mode", [ConfirmationMode.NONE, ConfirmationMode.MODIFY])

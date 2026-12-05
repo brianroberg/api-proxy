@@ -488,9 +488,12 @@ async def modify_message(
     # anything else is refused: whether Gmail would read a near-miss such as TRASH with
     # a zero-width space as TRASH is undocumented, and the gate below must not depend
     # on it (review of #29, B2).
+    # First, so that a malformed id elsewhere in the request cannot turn an
+    # attempt on a protected label into an unremarked 400. What it repeats in
+    # the log and the answer is only ids equal to a protected one.
+    _refuse_protected_label_adds(request, message_id, body.addLabelIds)
     for label in (body.addLabelIds or []) + (body.removeLabelIds or []):
         validate_resource_id(label, "label")
-    _refuse_protected_label_adds(request, message_id, body.addLabelIds)
 
     # Only fetch display metadata when confirmation will actually be shown
     add_names = body.addLabelIds
