@@ -422,8 +422,12 @@ def plan_code(plan: dict) -> str:
 def run(args, cwd=None, check=True):
     """Run a command without a shell. Returns (exit status, stdout, stderr)."""
     try:
+        # Without the setting itself in the environment: a value exported in
+        # the operator's shell would be resolved by compose as if the files
+        # held it, here and in no later `up` run from another shell.
+        env = {name: value for name, value in os.environ.items() if name != VAR}
         done = subprocess.run(
-            [str(a) for a in args], cwd=cwd, capture_output=True, text=True, check=False
+            [str(a) for a in args], cwd=cwd, env=env, capture_output=True, text=True, check=False
         )
     except FileNotFoundError as e:
         raise Stop(f"`{args[0]}` is not installed or not on PATH.") from e

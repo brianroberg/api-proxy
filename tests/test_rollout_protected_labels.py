@@ -789,6 +789,27 @@ class TestApply:
         assert "NOT PROTECTED" in done.stderr
 
 
+class TestAValueExportedInTheShell:
+    def test_it_is_not_taken_for_the_files_setting(self, host):
+        """The operator has the variable exported in the shell that runs the
+        script. Compose would resolve it from there, the script would call the
+        setting "already in place", and the next `up` from another shell would
+        drop it. The line must be written to the file."""
+        host.write_compose(
+            LIST_COMPOSE.replace(
+                "    - EXTERNAL_BASE_URL\n",
+                "    - EXTERNAL_BASE_URL\n    - PROTECTED_LABEL_IDS=${PROTECTED_LABEL_IDS:-}\n",
+            )
+        )
+        host.env = {**host.env, VAR: READ_ID}
+
+        done = host.apply()
+
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "already in place" not in done.stdout
+        assert f"{VAR}={READ_ID}" in host.env_text()
+
+
 class TestAddingASecondLabel:
     def test_the_line_is_replaced_and_both_ids_end_up_protected(self, host):
         assert host.apply().returncode == 0
