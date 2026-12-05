@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from api_proxy.auth import verify_api_key
 from api_proxy.calendar.client import get_calendar_client
+from api_proxy.calendar.create_log import CreateRecord, recorded_time
 from api_proxy.calendar.models import EventRequest, RespondRequest
 from api_proxy.config import get_config
 from api_proxy.confirmation import (
@@ -22,6 +23,12 @@ from api_proxy.confirmation import (
 )
 
 logger = logging.getLogger(__name__)
+
+# How a request got past handle_confirmation(); recorded in the create log.
+GATE_NOT_REQUIRED = "not_required"  # the confirmation mode does not gate it
+GATE_APPROVED = "approved"  # the operator approved it
+GATE_EXEMPT_CALENDAR = "exempt_calendar"  # APPROVAL_EXEMPT_CALENDARS
+GATE_EXEMPT_CREATE = "exempt_create"  # APPROVAL_EXEMPT_CREATE_CALENDARS
 
 # Create router with authentication dependency
 router = APIRouter(
@@ -49,7 +56,8 @@ def validate_calendar_id(calendar_id: str) -> str:
             detail={"error": "proxy_error", "message": "Invalid calendarId parameter"},
         )
     # Allow 'primary' or basic email format
-    if calendar_id != "primary" and not CALENDAR_ID_PATTERN.match(calendar_id):
+    # fullmatch: `$` alone also matches before a final newline.
+    if calendar_id != "primary" and not CALENDAR_ID_PATTERN.fullmatch(calendar_id):
         raise HTTPException(
             status_code=400,
             detail={"error": "proxy_error", "message": "Invalid calendarId format"},
@@ -186,10 +194,13 @@ async def handle_confirmation(
     event_end: str | None = None,
     rsvp_response: str | None = None,
     calendar_id: str | None = None,
-) -> None:
+    is_create: bool = False,
+) -> str:
     """
     Handle confirmation if required. Raises HTTPException if rejected or if
-    the confirmation window expired with no operator response.
+    the confirmation window expired with no operator response. Otherwise
+    returns how the request got through, one of the ``GATE_*`` values, which
+    the create log records.
 
     ``calendar_id`` is passed only by the event write handlers (create /
     update / patch / delete). When it is one of the configured
@@ -199,17 +210,29 @@ async def handle_confirmation(
     attendees is outward communication, not bookkeeping on an agent-owned
     calendar, so it never bypasses: it falls through to the gate like any
     other write.
+
+    ``is_create`` is passed as True by ``create_event`` and by nothing else.
+    With it, a calendar in the create-only list also skips the gate — see
+    ``_is_create_exempt``. It is a flag, not a test of ``method``, because the
+    RSVP route is a POST too.
     """
     if not requires_confirmation(method, is_modify):
-        return
+        return GATE_NOT_REQUIRED
 
-    if _is_exempt_calendar_write(is_modify, calendar_id) and not _sends_invitations(send_updates):
+    if not _sends_invitations(send_updates):
         key_name = getattr(request.state, "api_key_name", "unknown")
-        logger.info(
-            f"Approval bypassed for exempt calendar: {method} {path} "
-            f"calendar_id={calendar_id} (key: {key_name})"
-        )
-        return
+        if _is_exempt_calendar_write(is_modify, calendar_id):
+            logger.info(
+                f"Approval bypassed for exempt calendar: {method} {path} "
+                f"calendar_id={calendar_id} (key: {key_name})"
+            )
+            return GATE_EXEMPT_CALENDAR
+        if is_create and _is_create_exempt(is_modify, calendar_id):
+            logger.info(
+                f"Approval bypassed for create-exempt calendar: {method} {path} "
+                f"calendar_id={calendar_id} (key: {key_name})"
+            )
+            return GATE_EXEMPT_CREATE
 
     handler = get_confirmation_handler()
     confirmation_request = ConfirmationRequest(
@@ -226,7 +249,7 @@ async def handle_confirmation(
 
     outcome = await handler.confirm(confirmation_request)
     if outcome is ConfirmationOutcome.APPROVED:
-        return
+        return GATE_APPROVED
 
     key_name = getattr(request.state, "api_key_name", "unknown")
     if outcome is ConfirmationOutcome.EXPIRED:
@@ -273,6 +296,24 @@ def _is_exempt_calendar_write(is_modify: bool, calendar_id: str | None) -> bool:
     if not is_modify or calendar_id is None:
         return False
     return calendar_id in get_config().approval_exempt_calendars
+
+
+def _is_create_exempt(is_modify: bool, calendar_id: str | None) -> bool:
+    """
+    Whether an event create on this calendar may skip the gate.
+
+    The calendar must be in ``Config.approval_exempt_create_calendars`` (exact
+    string equality on the decoded id, as in ``_is_exempt_calendar_write``)
+    AND a create log must be configured: the operator's condition for dropping
+    the prompt is that every such create is recorded, so with nowhere to
+    record it the create queues like any other write.
+    """
+    if not is_modify or calendar_id is None:
+        return False
+    config = get_config()
+    if config.event_create_log is None:
+        return False
+    return calendar_id in config.approval_exempt_create_calendars
 
 
 def _sends_invitations(send_updates: str | None) -> bool:
@@ -344,6 +385,13 @@ def build_rsvp_attendees(attendees, user_email: str, new_status: str) -> list[di
         if _normalize_email(attendee.get("email")) == target:
             return [{"email": attendee["email"], "responseStatus": new_status}]
     return None
+
+
+def _recorded_event_time(dt) -> str | None:
+    """A create's start or end as the create log keeps it, zone included."""
+    if dt is None:
+        return None
+    return recorded_time(dt.dateTime or dt.date, dt.timeZone)
 
 
 def _format_event_datetime(dt) -> str | None:
@@ -517,6 +565,57 @@ async def get_event(
 # =============================================================================
 
 
+def _begin_create_record(
+    request: Request, calendar_id: str, body: EventRequest, gate: str
+) -> CreateRecord:
+    """
+    Write the create log's intent line for a create that is about to be sent.
+
+    Returns the record to wrap the backend call in. With no create log
+    configured it returns a record that writes nothing.
+
+    If the line cannot be written, what happens depends on how the create got
+    here. One that skipped the gate through the create-only exemption is
+    refused with a 503 and never sent: that exemption is granted on the
+    condition that the create is recorded. Any other create (approved by the
+    operator, on a fully exempt calendar, or in a mode with no gate) goes
+    ahead unrecorded, as it would have before the log existed, and the
+    failure is logged as an ERROR. The title is never put in the ordinary log.
+    """
+    log_path = get_config().event_create_log
+    if log_path is None:
+        return CreateRecord.disabled()
+    try:
+        return CreateRecord.begin(
+            log_path,
+            calendar_id=calendar_id,
+            summary=body.summary,
+            start=_recorded_event_time(body.start),
+            end=_recorded_event_time(body.end),
+            recurring=bool(body.recurrence),
+            key_name=getattr(request.state, "api_key_name", "unknown"),
+            gate=gate,
+        )
+    except OSError as e:
+        refused = gate == GATE_EXEMPT_CREATE
+        logger.error(
+            f"Could not write to the event create log ({type(e).__name__}): "
+            f"calendar_id={calendar_id} gate={gate}; "
+            + ("the create was refused" if refused else "the create goes ahead unrecorded")
+        )
+        if refused:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "proxy_error",
+                    "message": "The event create log cannot be written, so this "
+                    "calendar's creates cannot skip approval. Nothing was sent "
+                    "to the calendar.",
+                },
+            ) from e
+        return CreateRecord.disabled()
+
+
 @router.post("/calendars/{calendar_id}/events")
 async def create_event(
     request: Request,
@@ -540,7 +639,7 @@ async def create_event(
     # Every event mutation is confirmed on the same footing as DELETE and
     # /respond (is_modify=True). sendUpdates only enriches the prompt when it
     # would send invitations; it no longer decides whether to confirm.
-    await handle_confirmation(
+    gate = await handle_confirmation(
         request,
         "POST",
         path,
@@ -551,7 +650,11 @@ async def create_event(
         event_start=_format_event_datetime(body.start),
         event_end=_format_event_datetime(body.end),
         calendar_id=calendar_id,
+        is_create=True,
     )
+
+    # The intent line is on disk before anything goes to the backend.
+    create_record = _begin_create_record(request, calendar_id, body, gate)
 
     params = {}
     if sendUpdates is not None:
@@ -561,12 +664,14 @@ async def create_event(
 
     client = get_calendar_client()
     try:
-        response = await client.request(
-            "POST",
-            path,
-            params=params or None,
-            json_body=body.model_dump(exclude_none=True),
-        )
+        with create_record:
+            response = await client.request(
+                "POST",
+                path,
+                params=params or None,
+                json_body=body.model_dump(exclude_none=True),
+            )
+            create_record.finish(response.status_code, _json_dict_or_none(response))
         return await forward_response(response)
     except RuntimeError as e:
         logger.error(f"Backend communication error: {e}")

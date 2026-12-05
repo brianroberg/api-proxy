@@ -60,6 +60,19 @@ class Config:
     # calendar/handlers.py handle_confirmation).
     approval_exempt_calendars: frozenset[str] = frozenset()
 
+    # Calendars on which event CREATION alone (POST .../events) bypasses the
+    # approval queue; updates, patches, deletes and RSVPs there stay gated.
+    # Same exact-match rule as above. Set from APPROVAL_EXEMPT_CREATE_CALENDARS
+    # or --approval-exempt-create-calendars. It has no effect while
+    # event_create_log is None: an ungated create is allowed only together
+    # with its record (calendar/handlers.py, calendar/create_log.py).
+    approval_exempt_create_calendars: frozenset[str] = frozenset()
+
+    # Append-only JSON-lines file recording every event create, gated or not
+    # (EVENT_CREATE_LOG or --event-create-log). None: no record is kept and
+    # the create-only exemption above is off.
+    event_create_log: Path | None = None
+
     # API base URLs
     gmail_api_base_url: str = "https://gmail.googleapis.com"
     calendar_api_base_url: str = "https://www.googleapis.com/calendar/v3"

@@ -880,6 +880,96 @@ What it does, and what it leaves alone:
 If the setting is misread or missing, the failure direction is the previous
 behaviour: everything queues for approval.
 
+### Create-Only Exemption and the Event Create Log
+
+`APPROVAL_EXEMPT_CALENDARS` above exempts every write on a calendar. For a
+calendar where only *adding* events should go unprompted, list it in
+`APPROVAL_EXEMPT_CREATE_CALENDARS` (or `--approval-exempt-create-calendars`)
+instead. The same exact-match rule applies to the ids.
+
+```bash
+APPROVAL_EXEMPT_CREATE_CALENDARS="primary" \
+  uv run api-proxy --web-confirm --event-create-log logs/event-creates.jsonl
+```
+
+- **Covered:** `POST /calendar/v3/calendars/{calendarId}/events` on a listed
+  calendar, in `--confirm-modify` and `--confirm-all` mode.
+- **Not covered, on the same calendar:** `PUT`, `PATCH`, `DELETE` and the RSVP
+  endpoint (`…/respond`) wait for approval as on any other calendar. An edit or
+  a delete destroys something a log line cannot give back; a create can be
+  found and removed. A create with `sendUpdates=all` or `externalOnly` also
+  waits, and a create with attendees is refused outright, as everywhere.
+- **It works only together with the create log.** With no usable
+  `--event-create-log` the list does nothing: creates wait for approval, and
+  the proxy logs an ERROR at startup saying so. A log path that cannot be
+  written at startup counts as no log.
+- The two lists are independent. A calendar in both is fully exempt.
+
+**The event create log** (`--event-create-log` / `EVENT_CREATE_LOG`) is an
+append-only JSON-lines file that records event creates on **every** calendar,
+however they got past the gate. It is on whenever the path is set, with or
+without any exemption. Each create writes two lines joined by `create_id`:
+
+```json
+{"ts": "2031-03-01T12:30:45Z", "phase": "intent", "create_id": "5f0c…", "calendar_id": "primary", "summary": "Synthetic planning block", "start": "2031-03-04T14:00:00-05:00", "end": "2031-03-04T15:00:00-05:00", "recurring": false, "key_name": "calendar-agent", "gate": "exempt_create"}
+{"ts": "2031-03-01T12:30:46Z", "phase": "result", "create_id": "5f0c…", "calendar_id": "primary", "outcome": "created", "status": 200, "event_id": "evt900001", "error": null}
+```
+
+- The `intent` line is written, and flushed to disk, before the request goes
+  to Google. `gate` says how the create got through: `exempt_create` (this
+  setting), `exempt_calendar` (`APPROVAL_EXEMPT_CALENDARS`), `approved` (the
+  operator approved it) or `not_required` (`--no-confirm`).
+- The `result` line's `outcome` is `created` (Google answered 2xx; `event_id`
+  is the event to delete), `failed` (Google refused it with a 4xx: there is no
+  event) or `unknown` (no answer, a timeout, or a server error: **the event
+  may exist** even though no id came back, so look for it on the calendar by
+  the title and times in the `intent` line). `error` names the kind of failure
+  when no answer came back, and is `null` when Google answered.
+- An `intent` line with no `result` line after it means the proxy stopped in
+  between, or the line was written but could not be flushed to disk. In that
+  second case a create with `gate: exempt_create` was refused with `503` and
+  not sent, and a create with any other gate went ahead. Treat it as `unknown`.
+- A request rejected or expired at the gate, or refused for attendees, writes
+  nothing.
+- The file holds event titles and times, which the ordinary log does not. It
+  is created readable by its owner only. Descriptions and locations are not
+  recorded. Titles are cut at 1024 characters. A time sent with a `timeZone`
+  beside it is recorded as the time, a space, then the zone.
+- **If the log cannot be written when a create arrives:** a create that
+  skipped the gate through `APPROVAL_EXEMPT_CREATE_CALENDARS` is refused with
+  `503` and nothing is sent to Google. Any other create goes ahead unrecorded
+  and the proxy logs an ERROR. That includes a create on a calendar in
+  `APPROVAL_EXEMPT_CALENDARS`, which also skips the gate: only the create-only
+  exemption is tied to the record. If only the `result` line cannot be written,
+  the caller still gets its answer and the ordinary log carries the event id.
+- Nothing rotates or trims the file. A create writes two lines, a few hundred
+  bytes together for an ordinary title. A line holds up to 1024 characters of
+  title and 64 of each time, each written as up to 12 bytes, and the calendar
+  id at whatever length it was sent, so a caller with a key can make a line of
+  14 KB and more; nothing limits how many creates it sends.
+
+In the Docker image the log is `/app/logs/event-creates.jsonl`, beside the
+proxy log. Mount `/app/logs` from the host, or the record is lost whenever the
+container is recreated. `scripts/rollout_create_exemption.py` adds the setting
+on a Docker host and checks that mount first. Run with no arguments it lists
+the calendar ids recent creates used; with `--calendars ID` it prints what it
+would change. Until given `--apply` and the plan code it edits no file and
+touches no container; it does run `git fetch` in the checkout the image is
+built from.
+
+Name the calendar exactly as callers send it. `primary` and the account's
+address reach the same calendar but are different ids here, so a list holding
+one does not exempt a request that uses the other.
+
+To find what an agent added without approval, read the `intent` lines whose
+`gate` is `exempt_create` or `exempt_calendar` and match each to its `result`
+line:
+
+```bash
+grep -E '"gate": "exempt_(create|calendar)"' logs/event-creates.jsonl
+grep '"phase": "result"' logs/event-creates.jsonl | grep -v '"outcome": "failed"'
+```
+
 ### Confirmation Timeouts and Client Timeouts
 
 The confirmation window must stay **strictly shorter** than the mutation
@@ -1175,6 +1265,8 @@ uv run api-proxy [OPTIONS]
 | `--ntfy-url` | `https://ntfy.robergb.net/alerts-agent` | ntfy topic URL for approval notifications (sent only in web-confirmation mode with `NTFY_TOKEN` set) |
 | `--external-base-url` | `http://HOST:PORT` | Externally reachable base URL used for the dashboard link in approval notifications |
 | `--approval-exempt-calendars` | (none) | Comma-separated calendar ids whose event writes bypass the approval gate — see [Approval-Exempt Calendars](#approval-exempt-calendars) |
+| `--approval-exempt-create-calendars` | (none) | Comma-separated calendar ids on which creating an event, and nothing else, bypasses the approval gate. Does nothing without `--event-create-log` — see [Create-Only Exemption and the Event Create Log](#create-only-exemption-and-the-event-create-log) |
+| `--event-create-log` | (none) | Append-only JSON-lines file recording every calendar event create. The Docker image sets it to `/app/logs/event-creates.jsonl` |
 | `--reload` | - | Enable auto-reload for development |
 | `--log-file` | - | Write logs to file (in addition to console) |
 
@@ -1187,6 +1279,8 @@ uv run api-proxy [OPTIONS]
 | `APPROVAL_PASSWORD_HASH` | scrypt hash of the approval page's password, made with `api-proxy-approval-password`. Unset or malformed: the approval page answers 503 to everyone. Read from the environment only, never a flag. See [Logging In to the Approval Page](#logging-in-to-the-approval-page) |
 | `EXTERNAL_BASE_URL` | Externally reachable base URL for the dashboard deep link in approval notifications (alternative to `--external-base-url`; the flag wins when both are set). Blank counts as unset |
 | `APPROVAL_EXEMPT_CALENDARS` | Comma-separated calendar ids whose event writes (create/update/patch/delete) bypass the approval gate; exact-id match after URL decoding (alternative to `--approval-exempt-calendars`; the flag wins when both are set). Blank counts as unset — no exemptions. See [Approval-Exempt Calendars](#approval-exempt-calendars) |
+| `APPROVAL_EXEMPT_CREATE_CALENDARS` | Comma-separated calendar ids on which creating an event, and nothing else, bypasses the approval gate (alternative to `--approval-exempt-create-calendars`; the flag wins when both are set). Blank counts as unset. Does nothing without an event create log. See [Create-Only Exemption and the Event Create Log](#create-only-exemption-and-the-event-create-log) |
+| `EVENT_CREATE_LOG` | Path of the event create log (alternative to `--event-create-log`; the flag wins when both are set, and the Docker image passes the flag). Blank counts as unset |
 
 ## Development
 
@@ -1251,11 +1345,16 @@ The proxy logs:
 - Blocked operation attempts (WARNING level)
 - Confirmation decisions (INFO level)
 - Approval bypasses for exempt calendars, with the calendar id (INFO level)
+- Approval bypasses for create-exempt calendars, with the calendar id (INFO level)
 - Approval page logins, with the connecting address: succeeded (INFO), failed or throttled (WARNING)
 
 Sensitive data is **never** logged:
 - Full API keys (only name or last 4 characters)
 - Request/response bodies (may contain email content)
+
+One file is the exception, and it is not the proxy log: the
+[event create log](#create-only-exemption-and-the-event-create-log), when
+configured, records the title and times of each calendar event created.
 
 ## Error Response Format
 

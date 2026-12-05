@@ -110,6 +110,10 @@ uv run pytest tests/test_security.py -v
 - Mode logic: `confirmation.py` → `requires_confirmation()`
 - Per-calendar exemption (`APPROVAL_EXEMPT_CALENDARS`): `calendar/handlers.py` →
   `handle_confirmation()` / `_is_exempt_calendar_write()`; parsing in `config.py`
+- Create-only exemption (`APPROVAL_EXEMPT_CREATE_CALENDARS`): `calendar/handlers.py` →
+  `_is_create_exempt()`; only `create_event` passes `is_create=True`
+- Event create log (`EVENT_CREATE_LOG`): `calendar/create_log.py`; written from
+  `create_event` via `_begin_create_record()`; startup checks in `main.py`
 - Prompt formatting: `confirmation.py` → `_format_prompt()`
 - CLI args: `main.py` → `parse_args()`
 
@@ -128,11 +132,19 @@ uv run pytest tests/test_security.py -v
    gates neither), and a label ID not of Gmail's ID form is refused
    (`tests/test_trash_label_gate.py`)
 
+7. **An event create skips the gate only with its record** - the create-only exemption
+   is off without a usable event create log, and such a create is refused (503, nothing
+   sent) if its intent line cannot be written. Edits, deletes and RSVPs on a
+   create-exempt calendar stay gated (`tests/test_create_exemption.py`,
+   `tests/test_create_log.py`)
+
 ## File Locations
 
 - API keys: `api_keys.json` (or `--api-keys-file`)
 - OAuth token: `token.json` (or `--token-file`)
 - Both should have restricted permissions (600)
+- Event create log: `--event-create-log` (the image: `/app/logs/event-creates.jsonl`);
+  holds event titles, created 600
 
 ## Dependencies
 

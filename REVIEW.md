@@ -29,8 +29,14 @@ no key, can now do that Brian hasn't approved:
   normalisation (case, trailing slashes, percent-encoding, doubled slashes), methods, and the order
   of the checks.
 - **The confirmation gate.** It is `requires_confirmation()` plus the `operation_type` each handler
-  passes, in each mode: default, `--confirm-modify`, `--no-confirm`, and
-  `APPROVAL_EXEMPT_CALENDARS`. A write labelled as a lesser operation skips the gate; G6 was that.
+  passes, in each mode: default, `--confirm-modify`, `--no-confirm`,
+  `APPROVAL_EXEMPT_CALENDARS`, and `APPROVAL_EXEMPT_CREATE_CALENDARS` (creates only, and only
+  with a usable event create log). A write labelled as a lesser operation skips the gate; G6 was
+  that. Anything passing `is_create=True` other than `create_event` would be the same mistake.
+- **The event create log** (`calendar/create_log.py`). It is the operator's only way to find
+  events created without a prompt, so look for a create path that skips it, a result line that
+  depends on which exceptions a handler catches, and anything that puts a title in the
+  ordinary log.
 - **The approval page**: its login (session cookie, wrong-password throttle, password hash), the
   `X-Approval-UI` header on approve and reject, and every `/approval/*` route (invariant 5).
 - **API-key authentication** (`auth.py`; the keys file is reloaded on every request).
@@ -43,6 +49,10 @@ no key, can now do that Brian hasn't approved:
 - The HTTP routes, their status codes and their error shapes. The email labeller, the assistant's
   tools and calendar-agent depend on them.
 - The environment variables and command-line flags.
+- The event create log's line format, which is read by hand long after it was written.
+- `scripts/rollout_create_exemption.py`, which edits a live host's env file and recreates
+  the service: its dry run must edit no file and touch no container (it does run
+  `git fetch` in the build checkout), and it must never run a bare `up -d`.
 - The approval page's URLs, which pushes link to.
 - The password-hash format and `api-proxy-approval-password`.
 
