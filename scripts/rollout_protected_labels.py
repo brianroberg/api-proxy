@@ -435,6 +435,14 @@ def run(args, cwd=None, check=True):
                 "\nIf the compose directory belongs to another user, run this as that user "
                 "or with sudo."
             )
+        if [str(a) for a in args[:2]] == ["docker", "compose"]:
+            # Compose can quote a line of an env file in its message, and this
+            # output gets pasted into tickets: its message is not repeated.
+            raise Stop(
+                f"`{shown}` failed (exit {done.returncode}). What compose printed is not "
+                f"repeated here, since it can quote an env-file line: run it yourself to "
+                f"read it.{hint}"
+            )
         raise Stop(f"`{shown}` failed (exit {done.returncode}):\n{done.stderr.strip()}{hint}")
     return done.returncode, done.stdout, done.stderr
 
