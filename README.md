@@ -931,7 +931,8 @@ without any exemption. Each create writes two lines joined by `create_id`:
   nothing.
 - The file holds event titles and times, which the ordinary log does not. It
   is created readable by its owner only. Descriptions and locations are not
-  recorded. Titles are cut at 1024 characters.
+  recorded. Titles are cut at 1024 characters. A time sent with a `timeZone`
+  beside it is recorded as the time, a space, then the zone.
 - **If the log cannot be written when a create arrives:** a create that
   skipped the gate through `APPROVAL_EXEMPT_CREATE_CALENDARS` is refused with
   `503` and nothing is sent to Google. Any other create goes ahead unrecorded

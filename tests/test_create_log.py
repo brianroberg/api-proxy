@@ -40,6 +40,17 @@ NOW = datetime(2031, 3, 1, 12, 30, 45, tzinfo=UTC)
 
 
 class TestRecords:
+    def test_a_recorded_time_names_its_zone_when_one_was_given(self):
+        assert create_log.recorded_time("2031-03-04T14:00:00", "America/Chicago") == (
+            "2031-03-04T14:00:00 America/Chicago"
+        )
+        assert create_log.recorded_time("2031-03-04T14:00:00-05:00", None) == (
+            "2031-03-04T14:00:00-05:00"
+        )
+        assert create_log.recorded_time("2031-03-04", None) == "2031-03-04"
+        assert create_log.recorded_time(None, "America/Chicago") is None
+        assert create_log.recorded_time("2031-03-04T14:00:00", 7) == "2031-03-04T14:00:00"
+
     def test_intent_record_carries_what_identifies_the_event(self):
         record = create_log.intent_record(
             now=NOW,
@@ -306,6 +317,25 @@ class TestEveryCreateIsRecorded:
         for record in (intent, result):
             # Parses as a UTC timestamp.
             assert datetime.strptime(record["ts"], "%Y-%m-%dT%H:%M:%SZ")
+
+    def test_a_time_given_with_a_zone_is_recorded_with_it(
+        self, client, auth_headers, api_keys_file, token_file, log_path, backend
+    ):
+        """A time with no offset means nothing without its zone, and the intent
+        line may be all there is to find the event by."""
+        _config(api_keys_file, token_file, log_path)
+        body = {
+            "summary": "Synthetic planning block",
+            "start": {"dateTime": "2031-03-04T14:00:00", "timeZone": "America/Chicago"},
+            "end": {"dateTime": "2031-03-04T15:00:00", "timeZone": "America/Chicago"},
+        }
+
+        response = _create(client, auth_headers, body=body)
+
+        assert response.status_code == 200
+        intent, _ = _records(log_path)
+        assert intent["start"] == "2031-03-04T14:00:00 America/Chicago"
+        assert intent["end"] == "2031-03-04T15:00:00 America/Chicago"
 
     @pytest.mark.parametrize(
         ("calendar_id", "mode", "gate"),

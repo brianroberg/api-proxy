@@ -48,6 +48,16 @@ def _timestamp(now: datetime) -> str:
     return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def recorded_time(value, zone) -> str | None:
+    """
+    An event time as the log keeps it: the time, then its zone if one was
+    given beside it. A ``dateTime`` with no offset means nothing on its own.
+    """
+    if not isinstance(value, str):
+        return None
+    return f"{value} {zone}" if isinstance(zone, str) and zone else value
+
+
 def intent_record(
     *,
     now: datetime,

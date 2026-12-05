@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from api_proxy.auth import verify_api_key
 from api_proxy.calendar.client import get_calendar_client
-from api_proxy.calendar.create_log import CreateRecord
+from api_proxy.calendar.create_log import CreateRecord, recorded_time
 from api_proxy.calendar.models import EventRequest, RespondRequest
 from api_proxy.config import get_config
 from api_proxy.confirmation import (
@@ -387,6 +387,13 @@ def build_rsvp_attendees(attendees, user_email: str, new_status: str) -> list[di
     return None
 
 
+def _recorded_event_time(dt) -> str | None:
+    """A create's start or end as the create log keeps it, zone included."""
+    if dt is None:
+        return None
+    return recorded_time(dt.dateTime or dt.date, dt.timeZone)
+
+
 def _format_event_datetime(dt) -> str | None:
     """
     Format EventDateTime for display in confirmation prompt.
@@ -583,8 +590,8 @@ def _begin_create_record(
             log_path,
             calendar_id=calendar_id,
             summary=body.summary,
-            start=_format_event_datetime(body.start),
-            end=_format_event_datetime(body.end),
+            start=_recorded_event_time(body.start),
+            end=_recorded_event_time(body.end),
             recurring=bool(body.recurrence),
             key_name=getattr(request.state, "api_key_name", "unknown"),
             gate=gate,
