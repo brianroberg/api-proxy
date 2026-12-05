@@ -754,13 +754,33 @@ class TestApply:
         assert host.snapshot() == before
         assert host.changing_calls() == []
 
-    def test_a_second_run_finds_nothing_to_do(self, host):
+    def test_a_second_run_changes_nothing_and_checks_what_the_proxy_says(self, host):
         host.apply()
         before = host.snapshot()
         done = host.run()
         assert done.returncode == 0
-        assert "Nothing to do" in done.stdout
+        assert "Nothing to change" in done.stdout
+        assert "Protected Gmail labels (cannot be added through the proxy): " + READ_ID in (
+            done.stdout
+        )
         assert host.snapshot() == before
+
+    @pytest.mark.parametrize(
+        "fault", [{"old_image": True}, {"extra_ids": ["Label_900000000000000009"]}]
+    )
+    def test_a_rerun_after_a_failed_check_does_not_say_it_is_applied(self, host, fault):
+        """The files and the container have the setting, so there is nothing to
+        change, but the proxy is not enforcing it. "Already applied" would be
+        read as the go-ahead."""
+        host.set_state(**fault)
+        assert host.apply().returncode == 1
+
+        done = host.run()
+
+        assert done.returncode == 1
+        assert "already applied" not in done.stdout
+        assert "does not confirm it" in done.stderr
+        assert "NOT PROTECTED" in done.stderr
 
 
 class TestAddingASecondLabel:
@@ -943,5 +963,5 @@ class TestUndo:
         before = host.snapshot()
         done = host.run("--undo")
         assert done.returncode == 0
-        assert "Nothing to do" in done.stdout
+        assert "Nothing to change" in done.stdout
         assert host.snapshot() == before

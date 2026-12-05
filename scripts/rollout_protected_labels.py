@@ -818,7 +818,8 @@ def describe(plan: dict) -> str:
     say("")
     if not plan["steps"]:
         say(
-            "Nothing to do: it is already " + ("applied." if plan["mode"] == "apply" else "undone.")
+            "Nothing to change: the setting is already "
+            + ("in place. What the proxy says:" if plan["mode"] == "apply" else "out.")
         )
         return "\n".join(out)
     if plan["mode"] == "undo":
@@ -1014,6 +1015,19 @@ def startup_problems(log_text: str, plan: dict):
     return problems, shown
 
 
+def failure_advice(mode: str) -> str:
+    """What to do when the proxy does not confirm the setting."""
+    if mode == "apply":
+        return (
+            "Treat the labels as NOT PROTECTED until this is sorted out, and do not switch on "
+            "anything that relies on them. `--undo` takes the setting out again."
+        )
+    return (
+        "The proxy may still be refusing label adds, which is the safe side. Look at the "
+        "service's log before relying on either."
+    )
+
+
 def check_container(project: Project, plan: dict, since: str, wait: float) -> list:
     """Problems with the recreated container; an empty list means it checks out."""
     undo = plan["mode"] == "undo"
@@ -1079,18 +1093,12 @@ def execute(project: Project, plan: dict, wait: float) -> None:
     run(project.compose("up", "-d", "--no-deps", service))
     problems = check_container(project, plan, since, wait)
     if problems:
-        if plan["mode"] == "apply":
-            consequence = (
-                "Treat the labels as NOT PROTECTED until this is sorted out, and do not switch on "
-                "anything that relies on them. The files stay edited; `--undo` takes the setting out again."
-            )
-        else:
-            consequence = "The files stay edited. Look at the service's log."
         raise Stop(
             "The service was recreated but did not check out:\n  - "
             + "\n  - ".join(problems)
             + "\n"
-            + consequence
+            + failure_advice(plan["mode"])
+            + " The files stay as this run left them."
         )
     print(
         "Done: "
@@ -1160,6 +1168,24 @@ def main(argv=None) -> int:
         code = plan_code(plan)
         print(describe(plan))
         if not plan["steps"]:
+            # The files and the container agree with the plan. That is not yet
+            # the proxy enforcing it: read what this container has logged.
+            started = (project.container.get("State") or {}).get("StartedAt")
+            window = ["--since", started] if started else ["--tail", "20000"]
+            _, logs, errors = run(
+                project.compose("logs", "--no-color", *window, args.service), check=False
+            )
+            problems, shown = startup_problems(logs + errors, plan)
+            if problems:
+                raise Stop(
+                    "The setting is as asked in the files and in the container, but the "
+                    "proxy's log does not confirm it:\n  - "
+                    + "\n  - ".join(problems)
+                    + "\n"
+                    + failure_advice(plan["mode"])
+                )
+            if shown:
+                print("  " + shown)
             return 0
         if not args.apply:
             flags = "".join(
