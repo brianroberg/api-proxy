@@ -700,6 +700,18 @@ class TestChoosingTheLabels:
         assert host.exec_calls() == []
         assert "--skip-label-check --apply" in done.stdout
 
+    def test_an_apply_with_unchecked_ids_says_so_again_at_the_end(self, host):
+        """The proxy lists whatever id it was given. With the Gmail check
+        skipped, "Done" alone would read as the label being protected."""
+        done = host.apply("--label-ids", READ_ID, "--skip-label-check")
+        assert done.returncode == 0, done.stdout + done.stderr
+        after_done = done.stdout.split("Done:", 1)[1]
+        assert "NOT CHECKED against Gmail" in after_done
+
+    def test_a_checked_apply_carries_no_such_reminder(self, host):
+        done = host.apply()
+        assert "NOT CHECKED" not in done.stdout.split("Done:", 1)[1]
+
     def test_the_check_cannot_be_skipped_for_a_name(self, host):
         done = host.run("--label-name", READ_NAME, "--skip-label-check")
         assert done.returncode == 1

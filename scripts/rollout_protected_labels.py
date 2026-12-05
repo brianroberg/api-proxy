@@ -1188,6 +1188,14 @@ def execute(project: Project, plan: dict, wait: float) -> None:
             else "the setting is out; no label is protected."
         )
     )
+    unchecked = [label["id"] for label in plan.get("labels") or [] if label["name"] is None]
+    if plan["mode"] == "apply" and unchecked:
+        print(
+            "These ids were NOT CHECKED against Gmail (--skip-label-check): "
+            + ", ".join(unchecked)
+            + ". The proxy lists whatever id it is given; an id that is not the label's "
+            "protects nothing. Check them in Gmail's label list before relying on this."
+        )
 
 
 def main(argv=None) -> int:
