@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from api_proxy.auth import verify_api_key
+from api_proxy.config import get_config
 from api_proxy.confirmation import (
     ConfirmationOutcome,
     ConfirmationRequest,
@@ -20,6 +21,7 @@ from api_proxy.gmail.models import (
     DraftRequest,
     ModifyMessageRequest,
 )
+from api_proxy.gmail.protected_labels import PROTECTED_LABELS_ENV, protected_among
 
 logger = logging.getLogger(__name__)
 
@@ -415,6 +417,62 @@ def label_operation_type(add_ids: list[str] | None, remove_ids: list[str] | None
     return "label"
 
 
+def _refuse_protected_label_adds(
+    request: Request, message_id: str, add_ids: list[str] | None
+) -> None:
+    """
+    Refuse, with a 403, a modify that would add a protected label.
+
+    When the setting is misconfigured (config.protected_labels_misconfigured),
+    refuse with a 503 a modify that adds any label at all.
+
+    Called before anything else is done with the request: no call to Gmail
+    (not even the reads that fill in an approval prompt) and no approval
+    prompt, so no confirmation mode and no operator approval lets it through.
+    The message says "policy" and avoids the word "operator": callers read
+    "rejected by operator" as a declined approval, which this is not.
+
+    This is the one allowed route that can put a label on a message. A route
+    added later that can do the same needs this check too
+    (tests/test_protected_labels.py pins the routes that are not allowed).
+    """
+    config = get_config()
+    refused = protected_among(add_ids, config.protected_label_ids)
+    key_name = getattr(request.state, "api_key_name", "unknown")
+    if not refused:
+        if add_ids and config.protected_labels_misconfigured:
+            # Startup found an entry that is not a label id. Which label it was
+            # meant for is unknown, so no add can be shown to be safe.
+            logger.error(
+                f"Refused to add label(s) to message {message_id} (key: {key_name}): "
+                f"{PROTECTED_LABELS_ENV} is misconfigured, see the startup log"
+            )
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "proxy_error",
+                    "message": f"The proxy's {PROTECTED_LABELS_ENV} setting is "
+                    "misconfigured, so it is refusing every request that adds a "
+                    "label until its operator fixes it. Removing labels still works.",
+                },
+            )
+        return
+    logger.warning(
+        f"Refused to add protected label(s) {', '.join(refused)} to message "
+        f"{message_id} (key: {key_name})"
+    )
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "error": "forbidden",
+            "message": "Refused by policy: adding a protected label "
+            f"({', '.join(refused)}) is not allowed through the proxy. "
+            "It is applied by hand in Gmail. This is not a declined approval "
+            "and asking again will not change it.",
+        },
+    )
+
+
 @router.post("/{user_id}/messages/{message_id}/modify")
 async def modify_message(
     request: Request,
@@ -430,6 +488,10 @@ async def modify_message(
     # anything else is refused: whether Gmail would read a near-miss such as TRASH with
     # a zero-width space as TRASH is undocumented, and the gate below must not depend
     # on it (review of #29, B2).
+    # First, so that a malformed id elsewhere in the request cannot turn an
+    # attempt on a protected label into an unremarked 400. What it repeats in
+    # the log and the answer is only ids equal to a protected one.
+    _refuse_protected_label_adds(request, message_id, body.addLabelIds)
     for label in (body.addLabelIds or []) + (body.removeLabelIds or []):
         validate_resource_id(label, "label")
 

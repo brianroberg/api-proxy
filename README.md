@@ -339,6 +339,9 @@ case). Adding either is trashing by another name, so it waits for the operator a
 `.../trash` does; removing either waits as `.../untrash` does. `--confirm-all`
 prompts for every label change and `--no-confirm` for none.
 
+A request that adds a [protected label](#protected-labels) is refused with 403 in
+every mode.
+
 Each label ID must have the form Gmail's IDs have (letters, digits, `_` and `-`:
 `TRASH`, `CATEGORY_SOCIAL`, `Label_12`); any other is refused with 400 before
 anything is asked or sent.
@@ -776,6 +779,92 @@ These operations are **ALWAYS** blocked, regardless of confirmation settings:
 | `POST` | `/gmail/v1/users/{userId}/messages/import` | Import message |
 | `POST` | `/gmail/v1/users/{userId}/messages/insert` | Insert message |
 
+### Protected Labels
+
+Some Gmail labels are a mark the operator makes by hand: applying one to a
+thread says an agent may do more with that thread. An agent that could apply
+the label itself would be granting itself that permission. List such labels'
+ids in `PROTECTED_LABEL_IDS` (or `--protected-label-ids`), comma-separated:
+
+```bash
+PROTECTED_LABEL_IDS="Label_900000000000000001,Label_900000000000000002" uv run api-proxy
+```
+
+- **Adding a protected label is refused.** A modify whose `addLabelIds`
+  contains a protected id gets `403` with
+  `{"error": "forbidden", "message": "Refused by policy: adding a protected label (…) is not allowed through the proxy. …"}`.
+  The whole request is refused, including any other labels in it. Nothing is
+  sent to Gmail and nothing is put to the operator, so no confirmation mode
+  and no approval lets it through. The message says "policy", not "operator":
+  it is not a declined approval, and retrying will not change it.
+- **Removing a protected label is allowed**, on the same terms as any other
+  label change. Removing only takes the permission away.
+- **Labels are matched by id, not by name.** An id (`Label_…`) stays the same
+  when the label is renamed, and another label given the same name does not
+  get it. Ids are compared without regard to letter case or to leading zeros
+  in the number. Find a label's id
+  with `GET /gmail/v1/users/me/labels`, or let
+  `scripts/rollout_protected_labels.py --label-name NAME` look it up.
+- **An entry must be the id of a label made by hand:** `Label_` and a number.
+  Anything else (a label's name such as `relay-ok`, or one of Gmail's own
+  labels such as `INBOX`) is not taken. The proxy logs an
+  ERROR at startup naming it and, until the setting is fixed and the proxy
+  restarted, refuses with `503` every request that adds a label. Removing
+  labels still works, and the usable ids stay protected.
+- **The proxy does not check that an id exists in Gmail.** A `Label_<number>`
+  that is not a real label's id is accepted and listed, and protects nothing. `scripts/rollout_protected_labels.py` checks each id
+  against the account's labels before it changes anything.
+- **How to tell it is on:** at startup the proxy logs one line,
+  `Protected Gmail labels (cannot be added through the proxy): <ids>`, and
+  `/health` reports the count as `protected_labels`. A count of 0 where a
+  label should be protected means the setting did not reach the proxy, or
+  that it did and every entry was unusable: `/health` then also has
+  `"protected_labels_misconfigured": true`, as it does whenever any entry is
+  unusable and label adds are being refused. Its `status` stays `ok`.
+- Each refused attempt is logged at WARNING with the message id, the label id
+  and the API key's name.
+- Unset or blank, nothing is protected, and startup logs
+  `No Gmail labels are protected (PROTECTED_LABEL_IDS is unset or blank)`.
+
+Message modify is the one allowed route whose request can name a label to add
+(`tests/test_protected_labels.py` pins the list of Gmail write routes).
+Thread modify, batch modify, import, insert, creating or changing labels, and
+filters are not allowed at all, and a draft's `labelIds` are not forwarded.
+The proxy cannot stop a label being applied outside it: in Gmail itself, by a
+Gmail filter, or by another program holding the account's credentials.
+
+#### Rolling it out on the Docker host
+
+`scripts/rollout_protected_labels.py` does it in one step, with a dry run first.
+The label is made by hand in Gmail beforehand (Gmail on the web: the left
+sidebar, More, Create new label); the script does not create, change or apply
+labels.
+
+```bash
+# Dry run: finds the label's id by its name and prints what an apply would do
+python3 scripts/rollout_protected_labels.py --label-name 'NAME'
+# Apply exactly that, with the ids and the plan code the dry run printed
+python3 scripts/rollout_protected_labels.py --label-ids ID --apply --plan CODE
+# The way back (also a dry run first): no label is protected afterwards
+python3 scripts/rollout_protected_labels.py --undo
+```
+
+- The ids given are the whole list. To protect a second label later, run it
+  again with both ids; it replaces the line.
+- The dry run checks each id against the account's label list, which it reads
+  from Gmail from inside the running container, and shows the chosen labels.
+  The proxy's client may renew its stored token while doing so, as it does in
+  normal running. The dry run also runs `git fetch` in the checkout. It edits
+  no file in the compose project and starts, stops or recreates no container
+  (it runs the label lookup inside the running one).
+- An apply sets `PROTECTED_LABEL_IDS` where the service reads it (the env file,
+  plus an entry in the compose file's `environment:` list when the service
+  takes its variables one by one), updates the checkout, rebuilds the image,
+  recreates the service with `docker compose up -d --no-deps --force-recreate`, and then
+  requires the proxy's startup line to list exactly those ids. It prints that
+  line. If the check fails it says the labels are to be treated as not
+  protected.
+
 ### Credential Protection
 
 - Google OAuth credentials are stored server-side only
@@ -1177,6 +1266,7 @@ uv run api-proxy [OPTIONS]
 | `--approval-exempt-calendars` | (none) | Comma-separated calendar ids whose event writes bypass the approval gate — see [Approval-Exempt Calendars](#approval-exempt-calendars) |
 | `--reload` | - | Enable auto-reload for development |
 | `--log-file` | - | Write logs to file (in addition to console) |
+| `--protected-label-ids` | (none) | Comma-separated Gmail label ids that no caller may add through the proxy — see [Protected Labels](#protected-labels) |
 
 ### Environment Variables
 
@@ -1184,9 +1274,11 @@ uv run api-proxy [OPTIONS]
 |----------|-------------|
 | `API_KEYS_FILE` | Path to API keys file (alternative to `--api-keys-file`) |
 | `NTFY_TOKEN` | Bearer token for approval notifications via ntfy. Unset disables notifications. Never logged or echoed |
+| `PROTECTED_LABEL_IDS` | Comma-separated Gmail label ids that no caller may add through the proxy; matched by id (alternative to `--protected-label-ids`; the flag wins when both are set, a blank flag included: that protects nothing and logs a WARNING). Blank counts as unset. See [Protected Labels](#protected-labels) |
 | `APPROVAL_PASSWORD_HASH` | scrypt hash of the approval page's password, made with `api-proxy-approval-password`. Unset or malformed: the approval page answers 503 to everyone. Read from the environment only, never a flag. See [Logging In to the Approval Page](#logging-in-to-the-approval-page) |
 | `EXTERNAL_BASE_URL` | Externally reachable base URL for the dashboard deep link in approval notifications (alternative to `--external-base-url`; the flag wins when both are set). Blank counts as unset |
 | `APPROVAL_EXEMPT_CALENDARS` | Comma-separated calendar ids whose event writes (create/update/patch/delete) bypass the approval gate; exact-id match after URL decoding (alternative to `--approval-exempt-calendars`; the flag wins when both are set). Blank counts as unset — no exemptions. See [Approval-Exempt Calendars](#approval-exempt-calendars) |
+
 
 ## Development
 
@@ -1249,6 +1341,8 @@ The proxy logs:
 - All requests (method, path, status code, API key name)
 - Authentication failures (WARNING level)
 - Blocked operation attempts (WARNING level)
+- Refused attempts to add a protected label, with the message id, label id and key name (WARNING level)
+- Each label add refused while `PROTECTED_LABEL_IDS` is misconfigured, with the message id and key name (ERROR level, one line per request)
 - Confirmation decisions (INFO level)
 - Approval bypasses for exempt calendars, with the calendar id (INFO level)
 - Approval page logins, with the connecting address: succeeded (INFO), failed or throttled (WARNING)

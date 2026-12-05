@@ -16,9 +16,21 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from api_proxy.approval.password import PASSWORD_HASH_ENV, parse_password_hash
 from api_proxy.calendar.client import close_calendar_client
 from api_proxy.calendar.handlers import router as calendar_router
-from api_proxy.config import Config, ConfirmationMode, parse_exempt_calendars, set_config
+from api_proxy.config import (
+    Config,
+    ConfirmationMode,
+    get_config,
+    parse_exempt_calendars,
+    set_config,
+)
 from api_proxy.gmail.client import close_gmail_client
 from api_proxy.gmail.handlers import router as gmail_router
+from api_proxy.gmail.protected_labels import (
+    PROTECTED_LABELS_ENV,
+    count_labels,
+    parse_protected_label_ids,
+    unusable_ids,
+)
 from api_proxy.models import ErrorResponse, HealthResponse
 
 # Default logging config (may be reconfigured in main() with file handler)
@@ -300,7 +312,15 @@ async def validation_exception_handler(
 @app.get("/health", response_model=HealthResponse, tags=["health"])
 async def health_check():
     """Health check endpoint. No authentication required."""
-    return HealthResponse()
+    try:
+        config = get_config()
+    except RuntimeError:
+        # Asked before the configuration is set (not reachable through main()).
+        return HealthResponse()
+    return HealthResponse(
+        protected_labels=count_labels(config.protected_label_ids),
+        protected_labels_misconfigured=config.protected_labels_misconfigured,
+    )
 
 
 # Include API routes
@@ -414,6 +434,14 @@ def parse_args() -> argparse.Namespace:
         help="Path to log file (logs to file in addition to console)",
     )
 
+    parser.add_argument(
+        "--protected-label-ids",
+        default=os.environ.get(PROTECTED_LABELS_ENV, ""),
+        help="Comma-separated Gmail label ids that no caller may add through the "
+        "proxy (removing one is allowed); matched by id, not by name. "
+        f"(default: the {PROTECTED_LABELS_ENV} environment variable, else none)",
+    )
+
     return parser.parse_args()
 
 
@@ -441,6 +469,38 @@ def _check_approval_password(encoded: str | None) -> None:
         )
 
 
+def _protected_label_settings(raw: str | None) -> tuple[frozenset[str], bool]:
+    """
+    The protected label ids to enforce and whether the setting is misconfigured,
+    with what startup says about both.
+
+    An entry that is not of a label id's form (a label's name, most likely)
+    cannot protect the label it was meant for. It is reported as an ERROR and
+    the setting counts as misconfigured, which makes the modify route refuse
+    every request that adds a label: the part this setting guards is shut and
+    the rest of the proxy runs. The usable ids are enforced as well and listed
+    in one INFO line, sorted, which is what a rollout checks.
+    """
+    ids = parse_protected_label_ids(raw)
+    bad = unusable_ids(ids)
+    if bad:
+        logger.error(
+            f"{PROTECTED_LABELS_ENV} has entries that are not Gmail label ids: "
+            f"{', '.join(bad)}. A label is protected by its id (Label_…), not its "
+            "name. Until this is fixed and the proxy restarted, every request "
+            "that adds a label is refused"
+        )
+    usable = frozenset(ids - set(bad))
+    if usable:
+        logger.info(
+            "Protected Gmail labels (cannot be added through the proxy): "
+            + ", ".join(sorted(usable))
+        )
+    if not ids:
+        logger.info(f"No Gmail labels are protected ({PROTECTED_LABELS_ENV} is unset or blank)")
+    return usable, bool(bad)
+
+
 def main() -> int:
     """Main entry point."""
     args = parse_args()
@@ -459,6 +519,16 @@ def main() -> int:
         confirmation_mode = ConfirmationMode.MODIFY
 
     # Create and set configuration
+    if (
+        not (args.protected_label_ids or "").strip()
+        and os.environ.get(PROTECTED_LABELS_ENV, "").strip()
+    ):
+        logger.warning(
+            f"A blank --protected-label-ids overrides {PROTECTED_LABELS_ENV}, which is set: "
+            "the flag wins, so nothing is protected"
+        )
+    protected_ids, protected_misconfigured = _protected_label_settings(args.protected_label_ids)
+
     config = Config(
         host=args.host,
         port=args.port,
@@ -467,6 +537,8 @@ def main() -> int:
         confirmation_mode=confirmation_mode,
         confirmation_timeout=args.confirmation_timeout if args.confirmation_timeout > 0 else None,
         web_confirmation=args.web_confirm,
+        protected_label_ids=protected_ids,
+        protected_labels_misconfigured=protected_misconfigured,
         ntfy_url=args.ntfy_url,
         external_base_url=args.external_base_url,
         approval_exempt_calendars=parse_exempt_calendars(args.approval_exempt_calendars),

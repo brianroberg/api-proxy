@@ -105,6 +105,19 @@ uv run pytest tests/test_security.py -v
 2. Add tests in `test_security.py`
 3. Document in README.md under "Blocked Operations"
 
+### Protected Labels
+
+**Invariant:** a modify that adds an id in `PROTECTED_LABEL_IDS` is refused before the
+approval gate and before any Gmail call, in every confirmation mode; removing one is
+allowed. Any new route that can label a message needs the same check
+(`tests/test_protected_labels.py`). An entry that is not of a label id's form makes
+the modify route refuse every add (503) until it is fixed.
+
+- Decisions (parse, match, unusable entries): `gmail/protected_labels.py`
+- The refusal: `gmail/handlers.py` → `_refuse_protected_label_adds()`, called from
+  `modify_message` before `handle_confirmation`
+- Startup report and `/health` count: `main.py`
+
 ### Modifying Confirmation Behavior
 
 - Mode logic: `confirmation.py` → `requires_confirmation()`
