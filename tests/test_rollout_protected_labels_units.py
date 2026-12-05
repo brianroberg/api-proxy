@@ -118,3 +118,17 @@ class TestAStoppedApplyPutsTheFilesBack:
             os.kill(os.getpid(), signal.SIGTERM)
             time.sleep(0.05)
         assert signal.getsignal(signal.SIGINT) is before
+
+
+class TestTheColonFormOfAnEnvLine:
+    def test_a_line_with_a_colon_is_seen_as_compose_sees_it(self):
+        """Compose reads `NAME: value` in an env file as an assignment."""
+        text = f"OTHER=1\n{VAR}: {ID}\n"
+        assert rollout.env_value(text, VAR) == ID
+        assert rollout.remove_env_lines(text, VAR) == "OTHER=1\n"
+        assert rollout.set_env_line(text, VAR, "x") == f"OTHER=1\n{VAR}=x\n"
+
+    def test_a_colon_inside_a_value_is_left_alone(self):
+        assert rollout.env_value("URL=http://synthetic.invalid:1\n", "URL") == (
+            "http://synthetic.invalid:1"
+        )

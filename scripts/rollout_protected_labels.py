@@ -210,13 +210,13 @@ def set_env_line(text: str, name: str, value: str) -> str:
     return add_env_line(remove_env_lines(text, name), name, value)
 
 
-_ASSIGNMENT = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)", re.DOTALL)
+_ASSIGNMENT = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[=:](.*)", re.DOTALL)
 
 
 def _assignment(line: str):
     """(name, value) if the env-file line assigns a variable, else None.
 
-    Spaces round the `=` are allowed, as compose allows them.
+    Spaces round the `=` are allowed, and `NAME: value`, as compose reads both.
     """
     match = _ASSIGNMENT.match(line)
     if not match:
