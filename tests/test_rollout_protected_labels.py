@@ -801,6 +801,59 @@ class TestApply:
         assert "NOT PROTECTED" in done.stderr
 
 
+class TestWhatElseTheRecreateBringsIn:
+    """`up` recreates the service from the files as they are, not only with
+    this script's one line. The operator's yes has to cover that too."""
+
+    def test_a_setting_waiting_in_the_files_is_named_in_the_dry_run(self, host):
+        (host.stack / ".env").write_text("NTFY_TOKEN=synthetic-rotated-900001\n")
+
+        done = host.run()
+
+        assert done.returncode == 0, done.stderr
+        assert "differ between the files and the running container: NTFY_TOKEN" in done.stdout
+        # The name, not either value.
+        assert "synthetic-rotated-900001" not in done.stdout
+        assert SECRET not in done.stdout
+
+    def test_with_nothing_waiting_it_says_so(self, host):
+        done = host.run()
+        assert "differ between the files and the running container" not in done.stdout
+        assert "as they are on disk at that moment" in done.stdout
+
+    @pytest.mark.parametrize("change", ["env", "compose", "top-level"])
+    def test_a_change_to_the_service_after_the_dry_run_refuses_the_apply(self, host, change):
+        with_volume = ENV_FILE_COMPOSE.replace(
+            "      - ./logs:/app/logs\n", "      - ./logs:/app/logs\n      - synthetic:/data\n"
+        )
+        if change == "top-level":
+            # A definition the service uses but that is not part of its block.
+            assert with_volume != ENV_FILE_COMPOSE
+            host.write_compose(with_volume + "volumes:\n  synthetic: {}\n")
+        code = host.plan_code()
+        if change == "env":
+            with open(host.stack / ".env", "a") as handle:
+                handle.write("NEW_SETTING=1\n")
+        elif change == "compose":
+            host.write_compose(
+                ENV_FILE_COMPOSE.replace(
+                    "    env_file: .env\n", "    env_file: .env\n    privileged: true\n"
+                )
+            )
+        else:
+            host.write_compose(
+                with_volume + "volumes:\n  synthetic:\n    driver_opts:\n      o: ro\n"
+            )
+        before = host.snapshot()
+
+        done = host.run("--apply", "--plan", code)
+
+        assert done.returncode == 1
+        assert "something changed since the dry run" in done.stderr
+        assert host.snapshot() == before
+        assert host.changing_calls() == []
+
+
 class TestAValueExportedInTheShell:
     def test_it_is_not_taken_for_the_files_setting(self, host):
         """The operator has the variable exported in the shell that runs the
