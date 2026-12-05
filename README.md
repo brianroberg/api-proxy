@@ -923,7 +923,8 @@ without any exemption. Each create writes two lines joined by `create_id`:
   is the event to delete), `failed` (Google refused it with a 4xx: there is no
   event) or `unknown` (no answer, a timeout, or a server error: **the event
   may exist** even though no id came back, so look for it on the calendar by
-  the title and times in the `intent` line). `error` names the kind of failure.
+  the title and times in the `intent` line). `error` names the kind of failure
+  when no answer came back, and is `null` when Google answered.
 - An `intent` line with no `result` line after it means the proxy stopped in
   between, or the line was written but could not be flushed to disk. In that
   second case a create with `gate: exempt_create` was refused with `503` and
