@@ -704,7 +704,9 @@ def plan_edits(project: Project, value: str):
 
 
 def git_state(context: Path) -> dict:
-    code, out, _ = run(["git", "-C", context, "rev-parse", "--show-toplevel"], check=False)
+    code, out, said = run(["git", "-C", context, "rev-parse", "--show-toplevel"], check=False)
+    if code != 0 and "not a git repository" not in said:
+        raise Stop(f"git could not read the checkout at {context}: {said.strip()!r}")
     if code != 0:
         raise Stop(
             f"The image is built from {context}, which is not a git checkout; this script cannot update it."

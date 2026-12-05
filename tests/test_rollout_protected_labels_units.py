@@ -157,3 +157,24 @@ class TestAFailedRehearsal:
         assert seen and not seen[0].exists()
         assert str(seen[0]) not in str(stop.value)
         assert str(tmp_path) in str(stop.value)
+
+
+class TestWhatGitSays:
+    def test_a_refusal_by_git_is_not_reported_as_no_checkout(self, monkeypatch, tmp_path):
+        def fake(args, cwd=None, check=True):
+            return 128, "", "fatal: detected dubious ownership in repository at '/x'\n"
+
+        monkeypatch.setattr(rollout, "run", fake)
+        with pytest.raises(rollout.Stop) as stop:
+            rollout.git_state(tmp_path)
+        assert "dubious ownership" in str(stop.value)
+        assert "not a git checkout" not in str(stop.value)
+
+    def test_a_directory_that_is_no_checkout_is_still_called_that(self, monkeypatch, tmp_path):
+        def fake(args, cwd=None, check=True):
+            return 128, "", "fatal: not a git repository (or any of the parent directories): .git\n"
+
+        monkeypatch.setattr(rollout, "run", fake)
+        with pytest.raises(rollout.Stop) as stop:
+            rollout.git_state(tmp_path)
+        assert "not a git checkout" in str(stop.value)
