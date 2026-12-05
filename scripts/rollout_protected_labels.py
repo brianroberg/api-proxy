@@ -21,7 +21,7 @@ What an apply does, in this order, stopping at the first thing that is off:
      and puts the files back if it does not;
   3. fast-forwards the checkout the image is built from to its upstream;
   4. rebuilds the api-proxy image and recreates that one service
-     (`docker compose up -d --no-deps <service>`);
+     (`docker compose up -d --no-deps --force-recreate <service>`);
   5. checks the new container: running, the setting in its environment, and
      the proxy's own startup line listing exactly those ids, which it prints.
 
@@ -875,7 +875,9 @@ def describe(plan: dict) -> str:
         number += 1
         say(f"  {number}. Rebuild the image: docker compose build {service}")
     number += 1
-    say(f"  {number}. Recreate only that service: docker compose up -d --no-deps {service}")
+    say(
+        f"  {number}. Recreate only that service: docker compose up -d --no-deps --force-recreate {service}"
+    )
     say(
         "     The proxy restarts: approval-page logins end and any request waiting for approval is dropped."
     )
@@ -1090,7 +1092,9 @@ def execute(project: Project, plan: dict, wait: float) -> None:
         raise
     since = _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
     print(f"Recreating {service}…")
-    run(project.compose("up", "-d", "--no-deps", service))
+    # --force-recreate: compose may see no change in an env-file-only edit and
+    # leave the old container, with the old setting, running.
+    run(project.compose("up", "-d", "--no-deps", "--force-recreate", service))
     problems = check_container(project, plan, since, wait)
     if problems:
         raise Stop(

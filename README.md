@@ -859,7 +859,7 @@ python3 scripts/rollout_protected_labels.py --undo
 - An apply sets `PROTECTED_LABEL_IDS` where the service reads it (the env file,
   plus an entry in the compose file's `environment:` list when the service
   takes its variables one by one), updates the checkout, rebuilds the image,
-  recreates the service with `docker compose up -d --no-deps`, and then
+  recreates the service with `docker compose up -d --no-deps --force-recreate`, and then
   requires the proxy's startup line to list exactly those ids. It prints that
   line. If the check fails it says the labels are to be treated as not
   protected.

@@ -597,7 +597,7 @@ class TestDryRun:
         assert f"{VAR}={READ_ID}" in done.stdout
         assert str(host.stack / ".env") in done.stdout
         assert f"{READ_ID}  (named {READ_NAME!r} in Gmail)" in done.stdout
-        assert "docker compose up -d --no-deps api-proxy" in done.stdout
+        assert "docker compose up -d --no-deps --force-recreate api-proxy" in done.stdout
         assert f"{host.upstream_head[:12]}" in done.stdout
         assert (
             "DRY RUN: no file in the compose project, no setting and no container was changed."
@@ -721,9 +721,9 @@ class TestApply:
         assert (host.stack / ".env").stat().st_mode & 0o777 == 0o600
         assert _git(host.src, "rev-parse", "HEAD") == host.upstream_head
         changing = host.changing_calls()
-        assert [call[-2:] if "build" in call else call[-4:] for call in changing] == [
+        assert [call[-2:] if "build" in call else call[-5:] for call in changing] == [
             ["build", "api-proxy"],
-            ["up", "-d", "--no-deps", "api-proxy"],
+            ["up", "-d", "--no-deps", "--force-recreate", "api-proxy"],
         ]
         # The proxy's own startup line is shown as the verification.
         assert f"{STARTUP}{READ_ID}" in done.stdout
@@ -955,7 +955,13 @@ class TestUndo:
         assert done.returncode == 0, done.stdout + done.stderr
         assert host.env_text() == f"NTFY_TOKEN={SECRET}\n"
         changing = host.changing_calls()
-        assert len(changing) == 1 and changing[0][-4:] == ["up", "-d", "--no-deps", "api-proxy"]
+        assert len(changing) == 1 and changing[0][-5:] == [
+            "up",
+            "-d",
+            "--no-deps",
+            "--force-recreate",
+            "api-proxy",
+        ]
         # Undo asks Gmail nothing.
         assert host.exec_calls() == []
 
