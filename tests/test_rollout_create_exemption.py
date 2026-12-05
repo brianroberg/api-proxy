@@ -247,8 +247,8 @@ class TestResolvedConfigChecks:
         assert not rollout.names_calendars(line, "primary,a@example.com,b@example.com")
 
     def test_an_id_the_proxy_could_never_match_is_refused(self):
-        """A `#` in a request path starts a fragment, so the proxy never sees
-        such an id whole: the rollout would check out and exempt nothing."""
+        """The rollout does not take an id containing `#`, or a list that ends
+        in a newline."""
         with pytest.raises(rollout.Stop):
             rollout.validate_calendars("team#x@example.com")
         with pytest.raises(rollout.Stop):

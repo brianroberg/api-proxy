@@ -51,7 +51,8 @@ no key, can now do that Brian hasn't approved:
 - The environment variables and command-line flags.
 - The event create log's line format, which is read by hand long after it was written.
 - `scripts/rollout_create_exemption.py`, which edits a live host's env file and recreates
-  the service: its dry run must change nothing, and it must never run a bare `up -d`.
+  the service: its dry run must edit no file and touch no container (it does run
+  `git fetch` in the build checkout), and it must never run a bare `up -d`.
 - The approval page's URLs, which pushes link to.
 - The password-hash format and `api-proxy-approval-password`.
 

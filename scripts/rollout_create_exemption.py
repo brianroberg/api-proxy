@@ -8,7 +8,9 @@ Run it on the host where the api-proxy container runs, from anywhere:
     python3 scripts/rollout_create_exemption.py --calendars ID --apply --plan <code from the dry run>
     python3 scripts/rollout_create_exemption.py --undo           # dry run of the way back
 
-What an apply does, in this order, stopping at the first thing that is off:
+What an apply does, in this order. It stops at the first thing that is off;
+before the recreate it puts the edited files back, and after it says where
+things stand:
 
   1. adds one line, APPROVAL_EXEMPT_CREATE_CALENDARS=<calendars>, to the env
      file the api-proxy service reads (and, only if the compose file lists the
@@ -30,8 +32,9 @@ that checkout's record of its remote and no working file. An apply recomputes
 the plan and refuses to run if its code differs from the one given: the code
 covers the edits, the commits, and the service's resolved configuration.
 
-The dry run never prints the contents of an env file or the values in the
-compose configuration; it names files, keys and the one line it adds. To test
+The script's own output names files, keys and the one line it adds, not the
+contents of an env file or the values in the compose configuration, and it
+does not repeat what compose prints when a compose command fails. To test
 whether the setting would reach the service it builds a throwaway directory
 (mode 0700, removed afterwards) holding links to the compose directory's
 entries and edited copies of only the files it would change.
@@ -68,7 +71,7 @@ STARTUP_OFF = "the exemption is off"
 SIBLING_VARS = ("APPROVAL_EXEMPT_CALENDARS", "APPROVAL_PASSWORD_HASH", "NTFY_TOKEN")
 
 # One calendar id, as the proxy accepts them (calendar/handlers.py), minus '%'.
-# No `#`: in a request path it starts a fragment, so the proxy never sees such an id whole.
+# No `#`: the rollout does not take ids containing one.
 _CALENDAR_ID = r"(?:primary|[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})"
 _CALENDARS = re.compile(rf"^{_CALENDAR_ID}(?:,{_CALENDAR_ID})*\Z")
 

@@ -625,6 +625,38 @@ class TestWhenTheRecordCannotBeWritten:
         mock_client.request.assert_awaited_once()
         assert any("create log" in r.getMessage() for r in caplog.records)
 
+    def test_a_create_on_a_fully_exempt_calendar_goes_ahead_unrecorded(
+        self, client, auth_headers, api_keys_file, token_file, tmp_path, backend, caplog
+    ):
+        """It skips the gate too, through the older full exemption, and that
+        exemption is not tied to the record: the README says so."""
+        _config(api_keys_file, token_file, tmp_path)  # a directory: cannot be appended to
+        mock_client, mock_handler = backend
+
+        with caplog.at_level(logging.ERROR, logger="api_proxy.calendar.handlers"):
+            response = _create(client, auth_headers, calendar_id=FULLY_EXEMPT)
+
+        assert response.status_code == 200
+        mock_handler.confirm.assert_not_awaited()
+        mock_client.request.assert_awaited_once()
+        assert any("create log" in r.getMessage() for r in caplog.records)
+
+    def test_a_line_that_cannot_be_flushed_refuses_the_create_and_stands_alone(
+        self, client, auth_headers, api_keys_file, token_file, log_path, backend
+    ):
+        _config(api_keys_file, token_file, log_path)
+        mock_client, _ = backend
+
+        with patch(
+            "api_proxy.calendar.create_log.os.fsync",
+            side_effect=OSError("synthetic: flush failed"),
+        ):
+            response = _create(client, auth_headers)
+
+        assert response.status_code == 503
+        mock_client.request.assert_not_awaited()
+        assert [record["phase"] for record in _records(log_path)] == ["intent"]
+
     def test_a_result_line_that_cannot_be_written_does_not_fail_the_create(
         self, client, auth_headers, api_keys_file, token_file, log_path, backend, caplog
     ):
