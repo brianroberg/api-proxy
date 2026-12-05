@@ -565,6 +565,19 @@ def resolved_with(project: Project, replacements: dict) -> dict:
     try:
         files = [root / file.name for file in project.files]
         return project.resolved(directory=root, files=files)
+    except Stop:
+        # The failed command ran in the throwaway copy, which is about to be
+        # removed: naming it would send the operator to a directory that is gone.
+        raise Stop(
+            "`docker compose config` failed on a throwaway copy of the project"
+            + (
+                f" holding the edit this script would make ({', '.join(sorted(replacements))})"
+                if replacements
+                else ""
+            )
+            + f". The copy has been removed. Run `docker compose config` in {project.directory}: if the files "
+            "as they are resolve, the edit is what compose refuses."
+        ) from None
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

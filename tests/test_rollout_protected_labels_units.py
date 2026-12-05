@@ -132,3 +132,28 @@ class TestTheColonFormOfAnEnvLine:
         assert rollout.env_value("URL=http://synthetic.invalid:1\n", "URL") == (
             "http://synthetic.invalid:1"
         )
+
+
+class TestAFailedRehearsal:
+    def test_the_message_does_not_send_the_operator_to_a_directory_that_is_gone(self, tmp_path):
+        """The proposed edit is tried on a throwaway copy, removed afterwards.
+        A failure there must not name a command to run in the copy."""
+        (tmp_path / "docker-compose.yml").write_text("services: {}\n")
+        seen = []
+
+        class Project:
+            directory = tmp_path
+            files = [tmp_path / "docker-compose.yml"]
+
+            def resolved(self, directory=None, files=None):
+                seen.append(directory)
+                raise rollout.Stop(
+                    f"`docker compose --project-directory {directory} config` failed"
+                )
+
+        with pytest.raises(rollout.Stop) as stop:
+            rollout.resolved_with(Project(), {".env": "A=1\n"})
+
+        assert seen and not seen[0].exists()
+        assert str(seen[0]) not in str(stop.value)
+        assert str(tmp_path) in str(stop.value)
