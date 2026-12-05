@@ -210,27 +210,35 @@ def set_env_line(text: str, name: str, value: str) -> str:
     return add_env_line(remove_env_lines(text, name), name, value)
 
 
+_ASSIGNMENT = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)", re.DOTALL)
+
+
+def _assignment(line: str):
+    """(name, value) if the env-file line assigns a variable, else None.
+
+    Spaces round the `=` are allowed, as compose allows them.
+    """
+    match = _ASSIGNMENT.match(line)
+    if not match:
+        return None
+    value = match.group(2).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return match.group(1), value
+
+
 def env_value(text: str, name: str):
     """The value an env file gives `name` (its last assignment), or None."""
     found = None
     for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("export "):
-            stripped = stripped[len("export ") :].lstrip()
-        if stripped.startswith(f"{name}="):
-            found = stripped[len(name) + 1 :].strip()
-            if len(found) >= 2 and found[0] == found[-1] and found[0] in "\"'":
-                found = found[1:-1]
+        assigned = _assignment(line)
+        if assigned and assigned[0] == name:
+            found = assigned[1]
     return found
 
 
 def env_keys(text: str) -> set:
-    keys = set()
-    for line in text.splitlines():
-        match = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=", line)
-        if match:
-            keys.add(match.group(1))
-    return keys
+    return {assigned[0] for assigned in map(_assignment, text.splitlines()) if assigned}
 
 
 def add_env_line(text: str, name: str, value: str) -> str:
@@ -243,9 +251,7 @@ def add_env_line(text: str, name: str, value: str) -> str:
 def remove_env_lines(text: str, name: str) -> str:
     """`text` without any line assigning `name`."""
     kept = [
-        line
-        for line in text.splitlines(keepends=True)
-        if not re.match(rf"\s*(?:export\s+)?{re.escape(name)}=", line)
+        line for line in text.splitlines(keepends=True) if (_assignment(line) or ("",))[0] != name
     ]
     return "".join(kept)
 
