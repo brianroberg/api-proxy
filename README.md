@@ -940,7 +940,10 @@ without any exemption. Each create writes two lines joined by `create_id`:
   `APPROVAL_EXEMPT_CALENDARS`, which also skips the gate: only the create-only
   exemption is tied to the record. If only the `result` line cannot be written,
   the caller still gets its answer and the ordinary log carries the event id.
-- Nothing rotates or trims the file; two short lines per create.
+- Nothing rotates or trims the file. A create writes two lines, a few hundred
+  bytes together for an ordinary title. A line holds up to 1024 characters of
+  title, each written as up to 12 bytes, so a caller with a key can make a
+  line of about 12 KB; nothing limits how many creates it sends.
 
 In the Docker image the log is `/app/logs/event-creates.jsonl`, beside the
 proxy log. Mount `/app/logs` from the host, or the record is lost whenever the
